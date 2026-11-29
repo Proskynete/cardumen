@@ -2020,7 +2020,12 @@ impl State {
         }
         let session = &self.panes[&id].session;
         let mode = *session.term.lock().mode();
-        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
+        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() && self.over_prompt_box(id, lines > 0) {
+            // Claude Code's long prompt scrolls only with arrows; the wheel would scroll the chat.
+            let key = if lines > 0 { "A" } else { "B" };
+            let prefix = if mode.contains(TermMode::APP_CURSOR) { "\x1bO" } else { "\x1b[" };
+            session.write(format!("{prefix}{key}").repeat(lines.unsigned_abs().min(10) as usize).into_bytes());
+        } else if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
             let button = if lines > 0 { 64 } else { 65 };
             for _ in 0..lines.unsigned_abs().min(10) {
                 self.mouse_report(id, button, true, false);
@@ -2033,6 +2038,18 @@ impl State {
             session.term.lock().scroll_display(Scroll::Delta(lines));
             self.window.request_redraw();
         }
+    }
+
+    /// The mouse is over Claude Code's prompt box and it has hidden text that way.
+    fn over_prompt_box(&self, id: PaneId, up: bool) -> bool {
+        use alacritty_terminal::grid::Dimensions;
+        let (.., line) = self.point_in(id);
+        let term = self.panes[&id].session.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        let rows: Vec<String> = (0..term.screen_lines() as i32)
+            .map(|l| term.grid()[Line(l - offset)].into_iter().map(|c| c.c).collect())
+            .collect();
+        input::prompt_box_scrolls(&rows, line, up)
     }
 
     fn set_font_size(&mut self, points: f32) {

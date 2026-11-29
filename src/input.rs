@@ -140,6 +140,21 @@ pub fn unprotected_lines(text: &str, bracketed: bool) -> Option<usize> {
     (!bracketed && text.contains(['\n', '\r'])).then(|| text.lines().count().max(1))
 }
 
+/// Claude Code scrolls its prompt box only with arrow keys (the wheel scrolls the
+/// conversation). Its box sits between two `─` rules that say "↑ N more" / "↓ N more"
+/// when text is hidden. True when screen row `row` is inside such a box and its rule
+/// on the wheel's side says there is more, so arrows never walk into prompt history.
+pub fn prompt_box_scrolls(rows: &[String], row: usize, up: bool) -> bool {
+    let rule = |r: &String| {
+        let n = r.chars().filter(|c| !c.is_whitespace()).count();
+        n > 0 && r.chars().filter(|&c| c == '─').count() * 2 >= r.trim_end().chars().count()
+    };
+    let Some(top) = (0..row.min(rows.len())).rev().find(|&i| rule(&rows[i])) else { return false };
+    let Some(bottom) = (row + 1..rows.len()).find(|&i| rule(&rows[i])) else { return false };
+    let (edge, arrow) = if up { (&rows[top], '↑') } else { (&rows[bottom], '↓') };
+    edge.contains(arrow) && edge.contains("more")
+}
+
 pub enum Edit {
     Continue,
     Commit,
@@ -170,6 +185,34 @@ pub fn edit_line(buf: &mut String, key: &Key, text: Option<&str>, mods: Modifier
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_box_scroll() {
+        let rows: Vec<String> = [
+            " ▐▛███▛█   Claude Code",
+            "─── ↑ 27 more ──────────────────────────────",
+            "  linea 28",
+            "  linea 29",
+            "─── ↓ 8 more ───────────────────────────────",
+            "  ⏵⏵ auto mode on",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert!(prompt_box_scrolls(&rows, 2, true));
+        assert!(prompt_box_scrolls(&rows, 3, false));
+        // Outside the box, or on a rule: the wheel goes to Claude Code as usual.
+        assert!(!prompt_box_scrolls(&rows, 0, true));
+        assert!(!prompt_box_scrolls(&rows, 5, false));
+        assert!(!prompt_box_scrolls(&rows, 1, true));
+        // Top reached (no "↑ more"): stop, so Up never recalls an older prompt.
+        let mut top = rows.clone();
+        top[1] = "─".repeat(44);
+        assert!(!prompt_box_scrolls(&top, 2, true));
+        assert!(prompt_box_scrolls(&top, 2, false));
+        // A plain box of rules (another TUI) is left alone.
+        let plain: Vec<String> = ["─".repeat(20), "texto".into(), "─".repeat(20)].to_vec();
+        assert!(!prompt_box_scrolls(&plain, 1, true));
+    }
 
     #[test]
     fn unprotected_paste() {
