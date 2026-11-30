@@ -190,6 +190,8 @@ struct State {
     /// Drawn x of each tab (by tab id), eased towards its slot every frame.
     tab_x: HashMap<u64, f32>,
     animating: bool,
+    /// The window is hidden or fully covered: no frames are drawn.
+    occluded: bool,
     hovered_tab: Option<usize>,
     tab_w: f32,
     socket: PathBuf,
@@ -2283,6 +2285,7 @@ impl ApplicationHandler<UserEvent> for App {
             dragging_tab: None,
             tab_x: HashMap::new(),
             animating: false,
+            occluded: false,
             hovered_tab: None,
             tab_w: 0.0,
             socket: self.socket.clone(),
@@ -2862,6 +2865,14 @@ impl ApplicationHandler<UserEvent> for App {
                 let id = st.pane_at(st.mouse.x as f32, st.mouse.y as f32).unwrap_or(st.focused_id());
                 st.scroll(id, lines);
             }
+            WindowEvent::Occluded(occluded) => {
+                st.occluded = occluded;
+                if !occluded {
+                    st.window.request_redraw();
+                }
+            }
+            // An animation must not spin the loop while nothing can be shown.
+            WindowEvent::RedrawRequested if st.occluded => {}
             WindowEvent::RedrawRequested => {
                 if st.usage_open {
                     st.ui_hits.clear();

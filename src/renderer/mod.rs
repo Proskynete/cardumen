@@ -532,6 +532,16 @@ impl Renderer {
             let full = atlas::SIZE as f32;
             self.quads.push(Quad { pos: [r.x, r.y], size: [r.w, r.h], uv: [0.0, 0.0, full, full], color: [1.0; 4], kind: COLOR, _pad: [0; 3] });
         }
+        let output = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            // Hidden window: nothing to draw until WindowEvent::Occluded(false) asks again.
+            wgpu::CurrentSurfaceTexture::Occluded => return false,
+            _ => {
+                self.surface.configure(&self.device, &self.config);
+                return true;
+            }
+        };
+        // Written only once a frame is sure to be submitted: queued writes pile up in GPU memory until then.
         let screen = [self.config.width as f32, self.config.height as f32, atlas::SIZE as f32, atlas::SIZE as f32];
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&screen));
         let needed = (self.quads.len() * std::mem::size_of::<Quad>()) as u64;
@@ -540,13 +550,6 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.quads));
 
-        let output = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            _ => {
-                self.surface.configure(&self.device, &self.config);
-                return true;
-            }
-        };
         let view = output.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
