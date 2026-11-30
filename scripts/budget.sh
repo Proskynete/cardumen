@@ -54,21 +54,33 @@ launch
 kill "$pid"; wait "$pid" 2>/dev/null || true
 launch
 
+footprint_kb() {
+  local kb
+  kb=$(vmmap --summary "$pid" 2>/dev/null | awk '/^Physical footprint:/ {
+    v = $3; u = substr(v, length(v)); v += 0
+    print (u == "G" ? v * 1024 * 1024 : u == "M" ? v * 1024 : v) }')
+  [ -n "$kb" ] || { echo "vmmap could not read the process" >&2; exit 1; }
+  echo "$kb"
+}
+
 sleep "$SETTLE_S"
 rss_max=0
 cpu_sum=0
 for _ in $(seq "$SAMPLES"); do
   # Physical footprint (what Activity Monitor shows), not RSS: RSS swings with
   # shared and GPU-mapped pages and with memory pressure.
-  mem=$(vmmap --summary "$pid" 2>/dev/null | awk '/^Physical footprint:/ {
-    v = $3; u = substr(v, length(v)); v += 0
-    print (u == "G" ? v * 1024 * 1024 : u == "M" ? v * 1024 : v) }')
-  [ -n "$mem" ] || { echo "vmmap could not read the process"; exit 1; }
+  mem=$(footprint_kb)
   [ "$(echo "$mem > $rss_max" | bc -l)" = 1 ] && rss_max=$mem
   cpu_sum=$(echo "$cpu_sum + $(ps -o %cpu= -p "$pid")" | bc -l)
   sleep 1
 done
 rss_mb=$(echo "scale=1; $rss_max / 1024" | bc -l)
+
+# A hidden window has no frame to submit: memory must not grow while it waits
+# (it once leaked ~800 MB/s). Needs permission to control System Events.
+osascript -e "tell application \"System Events\" to set visible of (first process whose unix id is $pid) to false"
+sleep 3
+hidden_mb=$(echo "scale=1; $(footprint_kb) / 1024" | bc -l)
 cpu=$(echo "scale=2; $cpu_sum / $SAMPLES" | bc -l)
 
 fail=0
@@ -82,4 +94,5 @@ check() { # name value limit unit
 check "primer frame" "$first" "$MAX_FIRST_FRAME_MS" ms
 check "memoria" "$rss_mb" "$MAX_RSS_MB" MB
 check "CPU reposo" "$cpu" "$MAX_IDLE_CPU" %
+check "oculta" "$hidden_mb" "$MAX_RSS_MB" MB
 exit "$fail"
