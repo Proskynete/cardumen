@@ -224,8 +224,8 @@ struct State {
     pointer: bool,
     /// Image under the mouse while Cmd is held.
     preview: Option<Preview>,
-    /// Right Option is held (it is Meta when `right_option_meta` is set).
-    right_alt: bool,
+    /// The Option key configured as Meta is held.
+    meta_alt: bool,
     /// Find bar (Cmd+F) of a pane.
     search: Option<search::Search>,
     /// Multi-line paste waiting for Enter, since the app did not enable bracketed paste: (pane, text, lines).
@@ -2361,7 +2361,11 @@ impl ApplicationHandler<UserEvent> for App {
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true)
             .with_title_hidden(true)
-            .with_option_as_alt(if self.config.right_option_meta { OptionAsAlt::OnlyRight } else { OptionAsAlt::None });
+            .with_option_as_alt(match self.config.meta_option {
+                config::MetaOption::None => OptionAsAlt::None,
+                config::MetaOption::Left => OptionAsAlt::OnlyLeft,
+                config::MetaOption::Right => OptionAsAlt::OnlyRight,
+            });
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // Without IME, macOS dead keys (´ + e) never compose into é.
         window.set_ime_allowed(true);
@@ -2412,7 +2416,7 @@ impl ApplicationHandler<UserEvent> for App {
             links: vec![],
             pointer: false,
             preview: None,
-            right_alt: false,
+            meta_alt: false,
             search: None,
             pending_paste: None,
             switcher: None,
@@ -2586,7 +2590,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(m) => {
                 st.mods = m.state();
-                st.right_alt = m.ralt_state() == ModifiersKeyState::Pressed;
+                st.meta_alt = match st.config.meta_option {
+                    config::MetaOption::None => false,
+                    config::MetaOption::Left => m.lalt_state() == ModifiersKeyState::Pressed,
+                    config::MetaOption::Right => m.ralt_state() == ModifiersKeyState::Pressed,
+                };
                 st.update_pointer();
             }
             WindowEvent::Focused(focused) => {
@@ -2726,7 +2734,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 let session = &st.panes[&st.focused_id()].session;
                 let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-                let meta = st.config.right_option_meta && st.right_alt;
+                let meta = st.meta_alt;
                 if let Some(bytes) = input::encode(&event.logical_key, &plain, event.text.as_deref(), st.mods, app_cursor, meta) {
                     session.write(bytes);
                     let mut term = session.term.lock();
