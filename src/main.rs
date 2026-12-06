@@ -1812,7 +1812,7 @@ impl State {
             }
             if editing {
                 // Caret after the text (clamped to the tab), in the accent colour.
-                let tw = self.fonts.run(&text, Face::Sans, px, false).width.min(max_w);
+                let tw = self.fonts.run(&text, Face::Sans, px, active).width.min(max_w);
                 out.push(Chrome::Rect { rect: Rect { x: text_x + tw + s, y: text_y, w: 2.0 * s, h: px * 1.3 }, color: theme::ACCENT });
             }
             out.push(label(text_x, text_y, text, Face::Sans, px, active, if active { theme::FOREGROUND } else { theme::MUTED }, max_w));
