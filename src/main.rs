@@ -76,6 +76,8 @@ const DIFF_LIST_W: f32 = 240.0;
 const DIFF_LIST_ROW_H: f32 = 42.0;
 const DIFF_FILE_H: f32 = 32.0;
 const DIFF_ROW_H: f32 = 18.0;
+const DOC_PX: f32 = 13.5;
+const DOC_LINE_H: f32 = 21.0;
 
 const BLINK: Duration = Duration::from_millis(530);
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -107,6 +109,7 @@ enum UiHit {
     /// A file in the diff viewer's list.
     DiffRow(usize),
     CloseDiff,
+    CloseDoc,
     /// A link in the panel: index into `State::links`.
     Link(usize),
 }
@@ -152,6 +155,15 @@ struct DiffView {
     list_scroll: f32,
     /// File to select when the data arrives.
     want: Option<String>,
+}
+
+/// A Markdown file over the pane area, from Cmd+click on a `.md` path.
+struct DocView {
+    path: PathBuf,
+    text: String,
+    scroll: f32,
+    /// Lines wrapped for a text width, kept while the width holds.
+    wrapped: Option<(f32, Vec<Vec<MdWord>>)>,
 }
 
 enum TabHit {
@@ -224,6 +236,7 @@ struct State {
     /// Number shown on the Dock icon.
     badge: usize,
     diff: Option<DiffView>,
+    doc: Option<DocView>,
     ctx_tx: std::sync::mpsc::Sender<context::Request>,
     /// Last seen structure (without directories) and when to save it.
     saved_shape: Option<session_file::Saved>,
@@ -269,6 +282,11 @@ impl State {
         let (top, left) = (BAR_H * s, self.sidebar_w() + GUTTER_W * s);
         let w = size.width as f32 - left - self.panel_w() - GUTTER_W * s;
         Rect { x: left, y: top, w: w.max(1.0), h: (size.height as f32 - top - GUTTER_W * s).max(1.0) }
+    }
+
+    /// Something is drawn instead of the pane cards.
+    fn overlay(&self) -> bool {
+        self.diff.is_some() || self.doc.is_some()
     }
 
     /// Tell the context worker which shells exist.
@@ -760,25 +778,7 @@ impl State {
             self.pill(out, left + 12.0 * s, cy, t, c, CARD);
             cy += 24.0 * s;
         }
-        for l in lines {
-            for w in l {
-                let (face, bold) = md_face(w.style);
-                let color = match w.style {
-                    markdown::Style::Plain => BODY,
-                    markdown::Style::Bold => theme::FOREGROUND,
-                    markdown::Style::Code | markdown::Style::Link => theme::ACCENT,
-                };
-                let wx = left + 12.0 * s + w.x;
-                if let Some(url) = w.url.filter(|u| links::is_web(u)) {
-                    let ww = self.fonts.run(&w.text, face, body_px, bold).width;
-                    out.push(Chrome::Rect { rect: Rect { x: wx, y: cy + line_h - 3.0 * s, w: ww, h: s }, color });
-                    self.ui_hits.push((Rect { x: wx, y: cy, w: ww, h: line_h }, UiHit::Link(self.links.len())));
-                    self.links.push(url);
-                }
-                out.push(label(wx, cy, w.text, face, body_px, bold, color, tw - 24.0 * s - w.x));
-            }
-            cy += line_h;
-        }
+        self.draw_md(out, &lines, left + 12.0 * s, cy, body_px, line_h, tw - 24.0 * s);
         y += card_h + 16.0 * s;
 
         // PR / MR: this branch's (even if merged) first, then the newest open ones.
@@ -1251,6 +1251,116 @@ impl State {
         }
     }
 
+    /// The "esc" button at the right of an overlay's header; returns its rect.
+    fn esc_button(&mut self, out: &mut Vec<Chrome>, r: Rect, hit: UiHit) -> Rect {
+        let s = self.scale();
+        let esc_w = self.fonts.run("esc", Face::Sans, 11.0 * s, false).width + 16.0 * s;
+        let esc = Rect { x: r.x + r.w - 14.0 * s - esc_w, y: r.y + (DIFF_HEAD_H * s - 20.0 * s) / 2.0, w: esc_w, h: 20.0 * s };
+        out.push(Chrome::Round { rect: esc, radius: 6.0 * s, color: CARD });
+        out.push(label(esc.x + 8.0 * s, esc.y + (esc.h - 11.0 * s * 1.3) / 2.0, "esc".into(), Face::Sans, 11.0 * s, false, theme::MUTED, esc_w));
+        self.ui_hits.push((esc, hit));
+        esc
+    }
+
+    /// Show a Markdown file instead of the pane cards.
+    fn open_doc(&mut self, path: PathBuf) {
+        // shortcut: files past 1 MiB show a notice instead of paging; page them if a real doc hits it.
+        let text = match std::fs::metadata(&path) {
+            Ok(m) if m.len() > 1 << 20 => "Archivo demasiado grande para mostrarlo aquí.".into(),
+            _ => std::fs::read_to_string(&path).unwrap_or_else(|e| format!("No se pudo leer el archivo: {e}")),
+        };
+        self.doc = Some(DocView { path, text, scroll: 0.0, wrapped: None });
+        self.window.request_redraw();
+    }
+
+    fn close_doc(&mut self) {
+        self.doc = None;
+        self.window.request_redraw();
+    }
+
+    /// Where the document's lines go: under the header, with margins.
+    fn doc_body(&self) -> Rect {
+        let s = self.scale();
+        let r = self.content_rect();
+        let top = r.y + DIFF_HEAD_H * s + 12.0 * s;
+        Rect { x: r.x + 24.0 * s, y: top, w: r.w - 48.0 * s, h: r.y + r.h - top - 12.0 * s }
+    }
+
+    fn doc_scroll(&mut self, dy: f32) {
+        let (row_h, body_h) = (DOC_LINE_H * self.scale(), self.doc_body().h);
+        let Some(v) = self.doc.as_mut() else { return };
+        let rows = v.wrapped.as_ref().map_or(0, |(_, l)| l.len());
+        v.scroll = diff::clamp(v.scroll + dy, rows, row_h, body_h);
+        self.window.request_redraw();
+    }
+
+    /// Keys while the document is open (no Cmd).
+    fn doc_key(&mut self, key: &Key) {
+        let row = DOC_LINE_H * self.scale();
+        let page = (self.doc_body().h / row).floor().max(1.0) * row;
+        match key {
+            Key::Named(NamedKey::Escape) => self.close_doc(),
+            Key::Named(NamedKey::ArrowDown) => self.doc_scroll(row),
+            Key::Named(NamedKey::ArrowUp) => self.doc_scroll(-row),
+            Key::Named(NamedKey::Space) => self.doc_scroll(if self.mods.shift_key() { -page } else { page }),
+            Key::Named(NamedKey::PageDown) => self.doc_scroll(page),
+            Key::Named(NamedKey::PageUp) => self.doc_scroll(-page),
+            Key::Named(NamedKey::Home) => self.doc_scroll(f32::MIN),
+            Key::Named(NamedKey::End) => self.doc_scroll(f32::MAX),
+            Key::Character(c) if c == "j" => self.doc_scroll(row),
+            Key::Character(c) if c == "k" => self.doc_scroll(-row),
+            _ => {}
+        }
+    }
+
+    /// The Markdown viewer, drawn instead of the pane cards.
+    fn doc_chrome(&mut self, out: &mut Vec<Chrome>) {
+        let s = self.scale();
+        let r = self.content_rect();
+        let body = self.doc_body();
+        out.push(Chrome::Round { rect: r, radius: 12.0 * s, color: theme::BACKGROUND });
+        // Taken out while drawing so `self` stays free for measuring text.
+        let Some(mut v) = self.doc.take() else { return };
+        let esc = self.esc_button(out, r, UiHit::CloseDoc);
+        let hy = r.y + (DIFF_HEAD_H * s - 13.0 * s * 1.3) / 2.0;
+        out.push(label(r.x + 16.0 * s, hy, v.path.to_string_lossy().into_owned(), Face::Sans, 13.0 * s, true, theme::FOREGROUND, esc.x - r.x - 30.0 * s));
+        out.push(Chrome::Rect { rect: Rect { x: r.x, y: r.y + DIFF_HEAD_H * s, w: r.w, h: s }, color: HAIRLINE });
+
+        let (px, line_h) = (DOC_PX * s, DOC_LINE_H * s);
+        if v.wrapped.as_ref().is_none_or(|(w, _)| *w != body.w) {
+            v.wrapped = Some((body.w, self.wrap_md(&v.text, px, body.w)));
+        }
+        let lines = v.wrapped.take().map(|(_, l)| l).unwrap_or_default();
+        let range = diff::visible(v.scroll, lines.len(), line_h, body.h);
+        self.draw_md(out, &lines[range], body.x, body.y, px, line_h, body.w);
+        v.wrapped = Some((body.w, lines));
+        self.doc = Some(v);
+    }
+
+    /// Wrapped Markdown lines from (x, y) down; web links get an underline and a hit-box.
+    fn draw_md(&mut self, out: &mut Vec<Chrome>, lines: &[Vec<MdWord>], x: f32, mut y: f32, px: f32, line_h: f32, max_w: f32) {
+        let s = self.scale();
+        for l in lines {
+            for w in l {
+                let (face, bold) = md_face(w.style);
+                let color = match w.style {
+                    markdown::Style::Plain => BODY,
+                    markdown::Style::Bold => theme::FOREGROUND,
+                    markdown::Style::Code | markdown::Style::Link => theme::ACCENT,
+                };
+                let wx = x + w.x;
+                if let Some(url) = w.url.as_ref().filter(|u| links::is_web(u)) {
+                    let ww = self.fonts.run(&w.text, face, px, bold).width;
+                    out.push(Chrome::Rect { rect: Rect { x: wx, y: y + line_h - 3.0 * s, w: ww, h: s }, color });
+                    self.ui_hits.push((Rect { x: wx, y, w: ww, h: line_h }, UiHit::Link(self.links.len())));
+                    self.links.push(url.clone());
+                }
+                out.push(label(wx, y, w.text.clone(), face, px, bold, color, max_w - w.x));
+            }
+            y += line_h;
+        }
+    }
+
     /// The diff viewer, drawn instead of the pane cards.
     fn diff_chrome(&mut self, out: &mut Vec<Chrome>) {
         let s = self.scale();
@@ -1281,11 +1391,7 @@ impl State {
         if v.loading && v.data.is_some() {
             out.push(label(x + 4.0 * s, hy + s, "actualizando…".into(), Face::Sans, 11.5 * s, false, theme::MUTED, 120.0 * s));
         }
-        let esc_w = self.fonts.run("esc", Face::Sans, 11.0 * s, false).width + 16.0 * s;
-        let esc = Rect { x: r.x + r.w - 14.0 * s - esc_w, y: r.y + (DIFF_HEAD_H * s - 20.0 * s) / 2.0, w: esc_w, h: 20.0 * s };
-        out.push(Chrome::Round { rect: esc, radius: 6.0 * s, color: CARD });
-        out.push(label(esc.x + 8.0 * s, esc.y + (esc.h - 11.0 * s * 1.3) / 2.0, "esc".into(), Face::Sans, 11.0 * s, false, theme::MUTED, esc_w));
-        self.ui_hits.push((esc, UiHit::CloseDiff));
+        let esc = self.esc_button(out, r, UiHit::CloseDiff);
         let hint = "j k  línea · n p  archivo · r  actualizar";
         let hw = self.fonts.run(hint, Face::Sans, 11.0 * s, false).width;
         if esc.x - hw - 14.0 * s > x + 100.0 * s {
@@ -1446,7 +1552,7 @@ impl State {
 
     fn toggle_switcher(&mut self) {
         self.switcher = match self.switcher.take() {
-            None if self.diff.is_none() && !self.usage_open => {
+            None if !self.overlay() && !self.usage_open => {
                 let sel = if self.tabs.active < SWITCHER_ROWS { self.tabs.active } else { 0 };
                 let repo = self.focused().session.cwd().and_then(|d| worktree::main_root(&d));
                 let changes = repo.as_deref().map(worktree::changes).unwrap_or_default();
@@ -1644,6 +1750,8 @@ impl State {
         self.panel_chrome(&mut out);
         if self.diff.is_some() {
             self.diff_chrome(&mut out);
+        } else if self.doc.is_some() {
+            self.doc_chrome(&mut out);
         } else {
             self.panes_chrome(&mut out);
         }
@@ -1811,10 +1919,11 @@ impl State {
     /// Hand cursor over panel links, and over terminal URLs while Cmd is held.
     fn update_pointer(&mut self) {
         let (x, y) = (self.mouse.x as f32, self.mouse.y as f32);
-        let cmd_pane = (self.mods.super_key() && self.diff.is_none() && !self.usage_open).then(|| self.pane_at(x, y)).flatten();
+        let cmd_pane = (self.mods.super_key() && !self.overlay() && !self.usage_open).then(|| self.pane_at(x, y)).flatten();
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
-        let image = if url { None } else { cmd_pane.and_then(|id| self.image_at(id)) };
-        let over_link = url || image.is_some() || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_)) && r.contains(x, y));
+        let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
+        let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some());
+        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
             self.pointer = over_link;
@@ -1830,7 +1939,7 @@ impl State {
                     p.session.term.lock().selection = None;
                 }
             }
-            None if self.diff.is_none() && !self.usage_open => self.search = Some(search::Search::new(self.focused_id())),
+            None if !self.overlay() && !self.usage_open => self.search = Some(search::Search::new(self.focused_id())),
             None => {}
         }
         self.window.request_redraw();
@@ -1884,11 +1993,11 @@ impl State {
         Some(Rect { x, y, w, h })
     }
 
-    /// An existing image file named under the mouse in pane `id`, resolved
-    /// against `~` or the shell's working directory.
-    fn image_at(&self, id: PaneId) -> Option<PathBuf> {
+    /// An existing file named under the mouse in pane `id` (as `find` picks it
+    /// from the line), resolved against `~` or the shell's working directory.
+    fn file_at(&self, id: PaneId, find: fn(&str, usize) -> Option<String>) -> Option<PathBuf> {
         let (text, col) = self.line_at(id)?;
-        let raw = links::image_path_at(&text, col)?;
+        let raw = find(&text, col)?;
         let path = match raw.strip_prefix("~/") {
             Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
             None => PathBuf::from(raw),
@@ -2310,6 +2419,7 @@ impl ApplicationHandler<UserEvent> for App {
             startup: vec![],
             badge: 0,
             diff: None,
+            doc: None,
             ctx_tx: {
                 let proxy = self.proxy.clone();
                 context::spawn(move |u| proxy.send_event(UserEvent::Context(u)).is_ok(), session::cwd_of)
@@ -2489,7 +2599,7 @@ impl ApplicationHandler<UserEvent> for App {
                 st.window.request_redraw();
             }
             // Finder drag: paste the escaped path, which Claude Code turns into an attachment.
-            WindowEvent::DroppedFile(path) if st.diff.is_none() && !st.usage_open && st.renaming.is_none() => {
+            WindowEvent::DroppedFile(path) if !st.overlay() && !st.usage_open && st.renaming.is_none() => {
                 st.paste_text(&format!("{} ", input::shell_escape(&path.to_string_lossy())));
                 st.window.request_redraw();
             }
@@ -2511,7 +2621,7 @@ impl ApplicationHandler<UserEvent> for App {
                 } else if let Some(s) = st.search.as_mut() {
                     s.query.extend(text.chars().filter(|c| !c.is_control()));
                     st.search_step(Direction::Left, false);
-                } else if st.diff.is_none() && !st.usage_open && st.pending_paste.is_none() {
+                } else if !st.overlay() && !st.usage_open && st.pending_paste.is_none() {
                     let session = &st.panes[&st.focused_id()].session;
                     session.write(text.into_bytes());
                     let mut term = session.term.lock();
@@ -2596,15 +2706,17 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                if st.diff.is_some() {
+                if st.overlay() {
                     let plain = event.key_without_modifiers();
                     if st.mods.super_key() {
                         // Cmd shortcuts still work, except pasting into a hidden shell.
                         if !matches!(&plain, Key::Character(c) if c.as_str() == "v") {
                             st.shortcut(&event.logical_key, &plain, event.physical_key, event_loop);
                         }
-                    } else {
+                    } else if st.diff.is_some() {
                         st.diff_key(&event.logical_key);
+                    } else {
+                        st.doc_key(&event.logical_key);
                     }
                     return;
                 }
@@ -2715,6 +2827,10 @@ impl ApplicationHandler<UserEvent> for App {
                             st.toggle_diff();
                             return;
                         }
+                        Some(UiHit::CloseDoc) => {
+                            st.close_doc();
+                            return;
+                        }
                         Some(UiHit::PanelTab(c)) => {
                             st.panel_changes = c;
                             st.window.request_redraw();
@@ -2735,7 +2851,7 @@ impl ApplicationHandler<UserEvent> for App {
                         None => {}
                     }
                 }
-                if st.usage_open || (pressed && st.diff.is_some() && st.content_rect().contains(x, y)) {
+                if st.usage_open || (pressed && st.overlay() && st.content_rect().contains(x, y)) {
                     return;
                 }
                 if pressed && button == MouseButton::Left && x < st.sidebar_w() {
@@ -2800,11 +2916,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 let Some(id) = st.pane_at(x, y) else { return };
                 st.focus(id);
-                if pressed && button == MouseButton::Left && st.mods.super_key()
-                    && let Some(url) = st.url_at(id)
-                {
-                    links::open(&url);
-                    return;
+                if pressed && button == MouseButton::Left && st.mods.super_key() {
+                    if let Some(url) = st.url_at(id) {
+                        links::open(&url);
+                        return;
+                    }
+                    if let Some(path) = st.file_at(id, links::md_path_at) {
+                        st.open_doc(path);
+                        return;
+                    }
                 }
                 let code = match button {
                     MouseButton::Left => 0,
@@ -2843,6 +2963,13 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseWheel { .. } if st.usage_open => {}
+            WindowEvent::MouseWheel { delta, .. } if st.doc.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * DOC_LINE_H * st.scale(),
+                    MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                };
+                st.doc_scroll(dy);
+            }
             WindowEvent::MouseWheel { delta, .. } if st.diff.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * DIFF_ROW_H * st.scale(),
@@ -2889,7 +3016,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let (rects, _) = st.tab_layout(st.tabs.active);
                 let frames: Vec<(Frame, (f32, f32))> = rects
                     .iter()
-                    .filter(|_| st.diff.is_none())
+                    .filter(|_| !st.overlay())
                     .filter_map(|(id, rect)| {
                         let pane = st.panes.get(id)?;
                         let is_focused = *id == focused;

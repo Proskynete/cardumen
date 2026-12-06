@@ -38,6 +38,15 @@ const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 /// The image path covering char index `col` of `line` (as typed: maybe relative,
 /// `~/`, quoted or with backslash-escaped spaces), unescaped.
 pub fn image_path_at(line: &str, col: usize) -> Option<String> {
+    path_at(line, col, &IMAGE_EXTS)
+}
+
+/// Like `image_path_at`, for Markdown files.
+pub fn md_path_at(line: &str, col: usize) -> Option<String> {
+    path_at(line, col, &["md", "markdown"])
+}
+
+fn path_at(line: &str, col: usize, exts: &[&str]) -> Option<String> {
     let chars: Vec<char> = line.chars().collect();
     let escaped = |i: usize| i > 0 && chars[i - 1] == '\\';
     let part = |i: usize| !chars[i].is_whitespace() || escaped(i);
@@ -54,7 +63,7 @@ pub fn image_path_at(line: &str, col: usize) -> Option<String> {
     let token: String = (start..end).filter(|&i| chars[i] != '\\' || escaped(i)).map(|i| chars[i]).collect();
     let token = token.trim_start_matches(|c: char| "\"'`([<".contains(c)).trim_end_matches(|c: char| "\"'`)]>,;:.".contains(c));
     let ext = token.rsplit_once('.')?.1.to_ascii_lowercase();
-    IMAGE_EXTS.contains(&ext.as_str()).then(|| token.to_string())
+    exts.contains(&ext.as_str()).then(|| token.to_string())
 }
 
 /// The repo's open PR/MR list page, from one PR/MR's URL.
@@ -101,6 +110,8 @@ mod tests {
         assert_eq!(image_path_at(line, 44).as_deref(), Some("img/logo.JPG"));
         assert_eq!(image_path_at(line, 1), None);
         assert_eq!(image_path_at("src/main.rs", 3), None);
+        assert_eq!(md_path_at("ver `businesses/README.md`.", 8).as_deref(), Some("businesses/README.md"));
+        assert_eq!(md_path_at("img/logo.png", 3), None);
     }
 
     #[test]
