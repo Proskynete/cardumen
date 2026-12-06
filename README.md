@@ -78,7 +78,7 @@ Opcional, en `~/.config/cardumen/config.toml`:
 scrollback = 10000
 welcome = true                 # Tiburoncín + info del hardware al abrir
 # user_name = "Eduardo Álvarez" # por defecto, tu nombre en macOS
-right_option_meta = false      # true: Option derecha = Meta; la izquierda sigue escribiendo @, [, ~…
+meta_option = "none"           # "left" o "right": esa Option = Meta (Option+b/f/d en la shell); la otra sigue escribiendo @, [, ~…
 
 [font]
 family = "FiraCode Nerd Font Mono"

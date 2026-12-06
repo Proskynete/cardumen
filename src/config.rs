@@ -22,14 +22,23 @@ pub struct Config {
     pub welcome: bool,
     /// Name shown in the welcome banner; defaults to the macOS full name.
     pub user_name: Option<String>,
-    /// Right Option sends Meta (ESC + key) for shell word motions; left Option
-    /// still types the layout's characters (`@`, `[`, …).
-    pub right_option_meta: bool,
+    /// Which Option key sends Meta (ESC + key) for shell word motions; the
+    /// other one still types the layout's characters (`@`, `[`, …).
+    pub meta_option: MetaOption,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MetaOption {
+    #[default]
+    None,
+    Left,
+    Right,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { font: FontConfig::default(), scrollback: 10_000, welcome: true, user_name: None, right_option_meta: false }
+        Self { font: FontConfig::default(), scrollback: 10_000, welcome: true, user_name: None, meta_option: MetaOption::None }
     }
 }
 
@@ -73,6 +82,12 @@ mod tests {
         assert_eq!(c.font.family, "FiraCode Nerd Font Mono");
         assert!(!c.welcome);
         assert_eq!(c.scrollback, 10_000);
+    }
+
+    #[test]
+    fn meta_option_sides() {
+        assert_eq!(parse("meta_option = \"left\"").unwrap().meta_option, MetaOption::Left);
+        assert!(parse("meta_option = \"both\"").is_err());
     }
 
     #[test]
