@@ -2870,6 +2870,17 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
+                if pressed && button == MouseButton::Middle && y < BAR_H * st.scale() {
+                    // Middle click closes a tab, as in browsers.
+                    if let Some(TabHit::Tab(i) | TabHit::Close(i)) = st.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| h) {
+                        let i = *i;
+                        st.commit_rename();
+                        if st.close_tab(i) {
+                            event_loop.exit();
+                        }
+                    }
+                    return;
+                }
                 if pressed && button == MouseButton::Left && y < BAR_H * st.scale() {
                     match st.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| h) {
                         Some(TabHit::Tab(i)) => {
