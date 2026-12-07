@@ -4,6 +4,10 @@
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
+use alacritty_terminal::event::EventListener;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Term, TermMode};
+
 use crate::{fuzzy, input};
 
 /// Commands whose argument is a directory.
@@ -54,6 +58,18 @@ pub fn resolve(dir: &str, cwd: &Path, home: &Path) -> PathBuf {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => cwd.join(dir),
     }
+}
+
+/// The cursor row from column 0 to the cursor, or `None` when a full-screen program is
+/// up or the pane is scrolled back. Wide-char spacer cells are skipped.
+pub fn cursor_row<L: EventListener>(term: &Term<L>) -> Option<String> {
+    let grid = term.grid();
+    if term.mode().contains(TermMode::ALT_SCREEN) || grid.display_offset() != 0 {
+        return None;
+    }
+    let cursor = grid.cursor.point;
+    let row = &grid[cursor.line];
+    Some((0..cursor.column.0).map(|c| &row[alacritty_terminal::index::Column(c)]).filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)).map(|cell| cell.c).collect())
 }
 
 /// Rows the popup shows at most (same as the quick switcher).
@@ -153,5 +169,41 @@ mod tests {
         assert_eq!(resolve("src/", cwd, home), PathBuf::from("/w/src/"));
         assert_eq!(resolve("~/", cwd, home), PathBuf::from("/Users/me/"));
         assert_eq!(resolve("/usr/", cwd, home), PathBuf::from("/usr/"));
+    }
+
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::term::{self, Term};
+    use alacritty_terminal::vte::ansi;
+
+    struct Size;
+    impl Dimensions for Size {
+        fn total_lines(&self) -> usize {
+            5
+        }
+        fn screen_lines(&self) -> usize {
+            5
+        }
+        fn columns(&self) -> usize {
+            40
+        }
+    }
+
+    fn advance(term: &mut Term<VoidListener>, bytes: &[u8]) {
+        ansi::Processor::<ansi::StdSyncHandler>::new().advance(term, bytes);
+    }
+
+    fn term_with(text: &str) -> Term<VoidListener> {
+        let mut term = Term::new(term::Config::default(), &Size, VoidListener);
+        advance(&mut term, text.as_bytes());
+        term
+    }
+
+    #[test]
+    fn cursor_row_reads_up_to_the_cursor_skipping_spacers() {
+        let mut term = term_with("~ ❯ cd 日本");
+        assert_eq!(cursor_row(&term).as_deref(), Some("~ ❯ cd 日本"));
+        advance(&mut term, b"\x1b[?1049h");
+        assert_eq!(cursor_row(&term), None);
     }
 }

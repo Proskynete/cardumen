@@ -169,6 +169,18 @@ pub fn cwd_of(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// Whether the process's group owns its terminal: at the prompt, the shell does; while
+/// a child runs (vim, Claude Code, `cat`), that child does.
+pub fn in_foreground(pid: u32) -> bool {
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: proc_pidinfo fills at most `size` bytes of the zeroed struct we own.
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let n = libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
+        n == size && info.pbi_pgid == info.e_tpgid
+    }
+}
+
 impl<L: EventListener> Drop for Session<L> {
     fn drop(&mut self) {
         let _ = self.sender.send(Msg::Shutdown);
@@ -332,5 +344,16 @@ mod tests {
         s.write(vec![3u8]);
         std::thread::sleep(Duration::from_millis(200));
         s.write(vec![3u8]);
+    }
+
+    #[test]
+    fn foreground_follows_the_shell() {
+        let (s, _rx) = start(80);
+        ready(&s);
+        assert!(in_foreground(s.pid()), "idle shell owns the tty");
+        s.write(b"cat\n".to_vec());
+        wait("cat in foreground", 5, || !in_foreground(s.pid()));
+        s.write(vec![0x03]);
+        wait("shell back", 5, || in_foreground(s.pid()));
     }
 }
