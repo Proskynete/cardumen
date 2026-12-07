@@ -93,6 +93,8 @@ struct Pane {
     /// What Claude asked permission for, while waiting.
     ask: Option<String>,
     last_message: Option<String>,
+    /// Model and effort of Claude's last reply, e.g. "Fable 5.1 · high".
+    model: Option<String>,
     /// The user looked at this pane since Claude last finished or asked.
     seen: bool,
 }
@@ -374,7 +376,7 @@ impl State {
         ];
         match Session::spawn(size, self.config.scrollback, Listener(self.proxy.clone(), id), banner, cwd, env) {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, last_message: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, last_message: None, model: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -664,7 +666,7 @@ impl State {
         let Some(pane) = self.panes.get(&id) else { return };
         let title = self.tabs.active().name.clone().unwrap_or_else(|| self.pane_label(id));
         let ctx = pane.ctx.clone();
-        let (claude, ask, last) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone());
+        let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
 
         let mut y = BAR_H * s;
         out.push(label(left, y, title, Face::Sans, 16.0 * s, true, theme::FOREGROUND, tw));
@@ -750,6 +752,10 @@ impl State {
 
         // Claude.
         section(out, &mut y, "Claude");
+        if let Some(m) = model.filter(|_| claude.is_some()) {
+            out.push(label(left, y, m, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
+            y += 24.0 * s;
+        }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
         let (pill, text) = match (claude, ask, last) {
@@ -2496,9 +2502,10 @@ impl ApplicationHandler<UserEvent> for App {
                             p.ctx = Some(ctx);
                         }
                     }
-                    context::Update::LastMessage(id, text) => {
+                    context::Update::Transcript(id, t) => {
                         if let Some(p) = st.panes.get_mut(&id) {
-                            p.last_message = Some(text);
+                            p.last_message = t.text.or(p.last_message.take());
+                            p.model = t.model.or(p.model.take());
                         }
                     }
                 }
@@ -2511,13 +2518,15 @@ impl ApplicationHandler<UserEvent> for App {
                     Some(status::Claude::Waiting) => pane.ask = hook.ask.clone(),
                     _ => pane.ask = None,
                 }
+                if let Some(path) = hook.transcript.clone() {
+                    let _ = st.ctx_tx.send(context::Request::Transcript(id, path));
+                }
                 if matches!(claude, Some(status::Claude::Done | status::Claude::Waiting)) {
-                    if let Some(path) = hook.transcript.clone() {
-                        let _ = st.ctx_tx.send(context::Request::Transcript(id, path));
-                    }
                     let _ = st.ctx_tx.send(context::Request::Refresh(id));
                 }
                 let prev = pane.claude.map(|c| c.claude);
+                // SessionStart only fills in a missing state: after a compaction mid-turn it stays working.
+                let claude = if hook.start && prev.is_some() { prev } else { claude };
                 if prev != claude {
                     pane.claude = claude.map(|claude| status::State { claude, since: Instant::now() });
                     pane.seen = !matches!(claude, Some(status::Claude::Waiting | status::Claude::Done));

@@ -11,6 +11,7 @@ from pathlib import Path
 
 MARK = "CARDUMEN_SOCKET"
 EVENTS = {
+    "SessionStart": "start",
     "UserPromptSubmit": "prompt",
     "PostToolUse": "tool",
     "PermissionRequest": "waiting",

@@ -18,8 +18,11 @@ pub enum Claude {
 }
 
 /// `Some(None)` ends the session; `None` means an unknown event (ignored).
+/// `start` (SessionStart) counts as idle: it also fires after a compaction, when a
+/// turn may still be running, so the caller keeps a known state over it.
 pub fn transition(event: &str) -> Option<Option<Claude>> {
     Some(match event {
+        "start" => Some(Claude::Done),
         "prompt" | "tool" => Some(Claude::Working),
         "waiting" => Some(Claude::Waiting),
         "stop" => Some(Claude::Done),
@@ -34,18 +37,23 @@ pub struct Hook {
     /// Permission request summary, e.g. "Bash · git push".
     pub ask: Option<String>,
     pub transcript: Option<PathBuf>,
+    /// SessionStart: only fills in a missing state (see `transition`).
+    pub start: bool,
 }
 
 /// Parse `<pane id> <event> [<hook json>]`.
 pub fn parse(line: &str) -> Option<(PaneId, Option<Claude>, Hook)> {
     let mut parts = line.trim().splitn(3, ' ');
     let pane = parts.next()?.parse().ok()?;
-    let state = transition(parts.next()?.trim())?;
+    let event = parts.next()?.trim();
+    let state = transition(event)?;
     let json: Option<serde_json::Value> = parts.next().and_then(|j| serde_json::from_str(j).ok());
-    let hook = json.map_or_else(Hook::default, |v| Hook {
+    let mut hook = json.map_or_else(Hook::default, |v| Hook {
         ask: (state == Some(Claude::Waiting)).then(|| crate::context::permission_summary(&v)).flatten(),
         transcript: v["transcript_path"].as_str().map(PathBuf::from),
+        start: false,
     });
+    hook.start = event == "start";
     Some((pane, state, hook))
 }
 
@@ -123,9 +131,10 @@ mod tests {
         assert_eq!(parse("12 prompt"), Some((12, Some(Claude::Working), none.clone())));
         assert_eq!(parse("12 tool"), Some((12, Some(Claude::Working), none.clone())));
         assert_eq!(parse("1 stop"), Some((1, Some(Claude::Done), none.clone())));
-        assert_eq!(parse("1 end"), Some((1, None, none)));
+        assert_eq!(parse("1 end"), Some((1, None, none.clone())));
+        assert_eq!(parse("1 start"), Some((1, Some(Claude::Done), Hook { start: true, ..none })));
         let (_, _, hook) = parse(r#"4 waiting {"transcript_path":"/t.jsonl","tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
-        assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), transcript: Some("/t.jsonl".into()) });
+        assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), transcript: Some("/t.jsonl".into()), start: false });
         let (_, _, hook) = parse(r#"4 stop {"transcript_path":"/t.jsonl"}"#).unwrap();
         assert_eq!(hook.ask, None);
         assert_eq!(parse("1 dance"), None);
