@@ -161,25 +161,43 @@ pub enum Edit {
     Cancel,
 }
 
-/// Line editing for the tab-rename field.
+/// Line editing with the caret pinned to the end (switcher and find queries).
 pub fn edit_line(buf: &mut String, key: &Key, text: Option<&str>, mods: ModifiersState) -> Edit {
+    let mut end = buf.len();
+    edit_at(buf, &mut end, key, text, mods)
+}
+
+/// Line editing with a movable caret, `cursor` being a byte offset into `buf`.
+pub fn edit_at(buf: &mut String, cursor: &mut usize, key: &Key, text: Option<&str>, mods: ModifiersState) -> Edit {
+    let c = (*cursor).min(buf.len());
+    let prev = buf[..c].chars().next_back().map_or(c, |ch| c - ch.len_utf8());
+    let next = buf[c..].chars().next().map_or(c, |ch| c + ch.len_utf8());
     match key {
-        Key::Named(NamedKey::Enter) => Edit::Commit,
-        Key::Named(NamedKey::Escape) => Edit::Cancel,
+        Key::Named(NamedKey::Enter) => return Edit::Commit,
+        Key::Named(NamedKey::Escape) => return Edit::Cancel,
+        Key::Named(NamedKey::ArrowLeft) if mods.super_key() => *cursor = 0,
+        Key::Named(NamedKey::ArrowRight) if mods.super_key() => *cursor = buf.len(),
+        Key::Named(NamedKey::ArrowLeft) => *cursor = prev,
+        Key::Named(NamedKey::ArrowRight) => *cursor = next,
+        Key::Named(NamedKey::Home) => *cursor = 0,
+        Key::Named(NamedKey::End) => *cursor = buf.len(),
         Key::Named(NamedKey::Backspace) if mods.super_key() => {
-            buf.clear();
-            Edit::Continue
+            buf.replace_range(..c, "");
+            *cursor = 0;
         }
         Key::Named(NamedKey::Backspace) => {
-            buf.pop();
-            Edit::Continue
+            buf.replace_range(prev..c, "");
+            *cursor = prev;
         }
-        _ if mods.super_key() || mods.control_key() => Edit::Continue,
+        Key::Named(NamedKey::Delete) => buf.replace_range(c..next, ""),
+        _ if mods.super_key() || mods.control_key() => {}
         _ => {
-            buf.extend(text.unwrap_or("").chars().filter(|c| !c.is_control()));
-            Edit::Continue
+            let add: String = text.unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+            buf.insert_str(c, &add);
+            *cursor = c + add.len();
         }
     }
+    Edit::Continue
 }
 
 #[cfg(test)]
@@ -293,5 +311,30 @@ mod tests {
         assert_eq!(b, "");
         assert!(matches!(edit_line(&mut b, &Key::Named(NamedKey::Enter), None, none), Edit::Commit));
         assert!(matches!(edit_line(&mut b, &Key::Named(NamedKey::Escape), None, none), Edit::Cancel));
+    }
+
+    #[test]
+    fn rename_caret() {
+        let none = ModifiersState::empty();
+        let mut b = String::from("añb");
+        let mut c = b.len();
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::ArrowLeft), None, none);
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::ArrowLeft), None, none);
+        assert_eq!(c, 1);
+        edit_at(&mut b, &mut c, &ch("x"), Some("x"), none);
+        assert_eq!((b.as_str(), c), ("axñb", 2));
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::Delete), None, none);
+        assert_eq!((b.as_str(), c), ("axb", 2));
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::Backspace), None, none);
+        assert_eq!((b.as_str(), c), ("ab", 1));
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::ArrowRight), None, ModifiersState::SUPER);
+        assert_eq!(c, 2);
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::ArrowLeft), None, none);
+        edit_at(&mut b, &mut c, &Key::Named(NamedKey::Backspace), None, ModifiersState::SUPER);
+        assert_eq!((b.as_str(), c), ("b", 0));
+        // Past the end (stale cursor) is clamped, never a panic.
+        let mut over = 9;
+        edit_at(&mut b, &mut over, &ch("c"), Some("c"), none);
+        assert_eq!((b.as_str(), over), ("bc", 2));
     }
 }
