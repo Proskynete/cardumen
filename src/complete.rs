@@ -2,8 +2,59 @@
 //! candidates, and the bytes that fill one in. Pure; the popup itself lives in main.
 
 use std::cmp::Reverse;
+use std::path::{Path, PathBuf};
 
 use crate::{fuzzy, input};
+
+/// Commands whose argument is a directory.
+const COMMANDS: [&str; 3] = ["cd", "z", "pushd"];
+
+/// A `cd` being typed: the directory part of the partial path (up to and including
+/// its last `/`), the name typed after it, and the column where that name starts.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Request {
+    pub dir: String,
+    pub prefix: String,
+    pub start_col: usize,
+}
+
+/// The request in a cursor row (text from column 0 to the cursor), if the row ends in
+/// `cd <partial>` or `cd `. A `\ ` keeps a word together.
+pub fn parse_line(row: &str) -> Option<Request> {
+    let chars: Vec<char> = row.chars().collect();
+    let word_start = |end: usize| {
+        let mut i = end;
+        while i > 0 && !(chars[i - 1] == ' ' && (i < 2 || chars[i - 2] != '\\')) {
+            i -= 1;
+        }
+        i
+    };
+    let word = |s: usize, e: usize| chars[s..e].iter().collect::<String>();
+    let (cmd_end, partial_start) = if chars.last() == Some(&' ') {
+        (chars.len() - 1, chars.len())
+    } else {
+        let s = word_start(chars.len());
+        if s == 0 {
+            return None;
+        }
+        (s - 1, s)
+    };
+    let cmd = word(word_start(cmd_end), cmd_end);
+    if !COMMANDS.contains(&cmd.as_str()) {
+        return None;
+    }
+    let partial = word(partial_start, chars.len());
+    let split = partial.rfind('/').map_or(0, |i| i + 1);
+    Some(Request { dir: partial[..split].to_string(), prefix: partial[split..].to_string(), start_col: partial_start + partial[..split].chars().count() })
+}
+
+/// The folder a typed directory part names: `~` is `home`, a relative part is inside `cwd`.
+pub fn resolve(dir: &str, cwd: &Path, home: &Path) -> PathBuf {
+    match dir.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => cwd.join(dir),
+    }
+}
 
 /// Rows the popup shows at most (same as the quick switcher).
 pub const ROWS: usize = 8;
@@ -65,5 +116,42 @@ mod tests {
         assert_eq!(type_bytes("My\\ Fo", "My Folder"), b"\x7f\x7f\x7f\x7f\x7f\x7fMy\\ Folder/".to_vec());
         assert_eq!(type_bytes("日本", "日本語"), "\u{7f}\u{7f}日本語/".as_bytes().to_vec());
         assert_eq!(type_bytes("", "a"), b"a/".to_vec());
+    }
+
+    #[test]
+    fn parse_cd_with_prompt() {
+        let r = parse_line("~ ❯ cd Des").unwrap();
+        assert_eq!(r, Request { dir: "".into(), prefix: "Des".into(), start_col: 7 });
+        assert_eq!(parse_line("~ ❯ cd ").unwrap(), Request { dir: "".into(), prefix: "".into(), start_col: 7 });
+        assert_eq!(parse_line("cd src/re").unwrap(), Request { dir: "src/".into(), prefix: "re".into(), start_col: 7 });
+        assert_eq!(parse_line("❯ z ~/pro").unwrap(), Request { dir: "~/".into(), prefix: "pro".into(), start_col: 6 });
+        assert_eq!(parse_line("pushd /usr/lo").unwrap().dir, "/usr/");
+    }
+
+    #[test]
+    fn parse_rejects_other_lines() {
+        assert!(parse_line("~ ❯ ls Des").is_none());
+        assert!(parse_line("~ ❯ cd").is_none());
+        assert!(parse_line("~ ❯ cd a b").is_none());
+        assert!(parse_line("Desktop").is_none());
+        assert!(parse_line("").is_none());
+        assert!(parse_line("echo cd ").is_some_and(|r| r.prefix.is_empty()), "the word before the space decides");
+    }
+
+    #[test]
+    fn parse_keeps_escaped_spaces() {
+        let r = parse_line("cd My\\ Fo").unwrap();
+        assert_eq!(r.prefix, "My\\ Fo");
+        assert_eq!(r.start_col, 3);
+    }
+
+    #[test]
+    fn resolve_dirs() {
+        use std::path::{Path, PathBuf};
+        let (cwd, home) = (Path::new("/w"), Path::new("/Users/me"));
+        assert_eq!(resolve("", cwd, home), PathBuf::from("/w"));
+        assert_eq!(resolve("src/", cwd, home), PathBuf::from("/w/src/"));
+        assert_eq!(resolve("~/", cwd, home), PathBuf::from("/Users/me/"));
+        assert_eq!(resolve("/usr/", cwd, home), PathBuf::from("/usr/"));
     }
 }
