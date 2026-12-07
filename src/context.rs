@@ -331,16 +331,58 @@ pub fn permission_summary(hook: &Value) -> Option<String> {
     Some(if arg.is_empty() { tool.to_string() } else { format!("{tool} · {arg}") })
 }
 
-/// Last assistant text in a Claude Code transcript (reads only the tail).
-pub fn last_assistant_text(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
-    let mut tail = String::new();
-    let mut bytes = vec![];
-    file.read_to_end(&mut bytes).ok()?;
-    tail.push_str(&String::from_utf8_lossy(&bytes));
-    last_text_in(&tail)
+/// Last assistant text, and the model and effort of the last reply, in a Claude
+/// Code transcript (reads only the tail).
+pub fn transcript_tail(path: &Path) -> Transcript {
+    let tail = (|| {
+        let mut file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
+        let mut bytes = vec![];
+        file.read_to_end(&mut bytes).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    })()
+    .unwrap_or_default();
+    Transcript { text: last_text_in(&tail), model: last_model_in(&tail) }
+}
+
+#[derive(Default, PartialEq, Debug)]
+pub struct Transcript {
+    pub text: Option<String>,
+    /// "Fable 5.1 · high": the last reply's model and effort.
+    pub model: Option<String>,
+}
+
+pub fn last_model_in(jsonl: &str) -> Option<String> {
+    jsonl.lines().rev().find_map(|line| {
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v["type"] != "assistant" {
+            return None;
+        }
+        let model = model_name(v["message"]["model"].as_str()?);
+        Some(match v["effort"].as_str() {
+            Some(e) => format!("{model} · {e}"),
+            None => model,
+        })
+    })
+}
+
+/// "claude-fable-5-1" → "Fable 5.1"; an id in another shape is shown as is.
+pub fn model_name(id: &str) -> String {
+    let mut parts = id.strip_prefix("claude-").unwrap_or(id).split('-');
+    let (Some(family), Some(major)) = (parts.next(), parts.next()) else { return id.to_string() };
+    if family.is_empty() || !major.chars().all(|c| c.is_ascii_digit()) {
+        return id.to_string();
+    }
+    let mut name: String = family[..1].to_uppercase() + &family[1..];
+    name.push(' ');
+    name.push_str(major);
+    // Version parts are 1-2 digits; a date suffix (20261001) is dropped.
+    for p in parts.take_while(|p| p.len() <= 2 && p.chars().all(|c| c.is_ascii_digit())) {
+        name.push('.');
+        name.push_str(p);
+    }
+    name
 }
 
 pub fn last_text_in(jsonl: &str) -> Option<String> {
@@ -467,13 +509,13 @@ pub enum Request {
     Refresh(PaneId),
     /// Panes on screen (the active tab); only these are polled.
     Visible(Vec<PaneId>),
-    /// Read Claude's last message from this transcript.
+    /// Read Claude's last message and model from this transcript.
     Transcript(PaneId, PathBuf),
 }
 
 pub enum Update {
     Context(PaneId, Box<Context>),
-    LastMessage(PaneId, String),
+    Transcript(PaneId, Transcript),
 }
 
 struct RepoState {
@@ -508,10 +550,9 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
             Ok(Request::Refresh(id)) => urgent.push(id),
             Ok(Request::Visible(v)) => visible = v,
             Ok(Request::Transcript(id, path)) => {
-                if let Some(text) = last_assistant_text(&path) {
-                    if !send(Update::LastMessage(id, text)) {
-                        return;
-                    }
+                let t = transcript_tail(&path);
+                if t != Transcript::default() && !send(Update::Transcript(id, t)) {
+                    return;
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -735,6 +776,12 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(last_text_in(&jsonl).unwrap(), "Listo. ¿Hago el PR?");
+        assert_eq!(last_model_in(&jsonl), None);
+        let with_model = jsonl + "\n" + r#"{"type":"assistant","effort":"high","message":{"model":"claude-fable-5-1","content":[]}}"#;
+        assert_eq!(last_model_in(&with_model).unwrap(), "Fable 5.1 · high");
+        assert_eq!(model_name("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_name("claude-sonnet-5-5-20261001"), "Sonnet 5.5");
+        assert_eq!(model_name("gpt-x"), "gpt-x");
     }
 
 }
