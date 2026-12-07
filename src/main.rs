@@ -1,3 +1,4 @@
+mod complete;
 mod config;
 mod context;
 mod diff;
