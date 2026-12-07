@@ -145,6 +145,17 @@ struct SwitchItem {
 
 const SWITCHER_ROWS: usize = 8;
 
+/// The cd popup: what is being completed, the folders offered, and the chosen row.
+struct Popup {
+    request: complete::Request,
+    items: Vec<String>,
+    sel: Option<usize>,
+    /// Row hit-boxes from the last draw, in item order.
+    rows: Vec<Rect>,
+    /// Grid cell (column of the partial name, cursor line) the box hangs from.
+    anchor: (usize, usize),
+}
+
 /// Full diff over the pane area.
 struct DiffView {
     repo: PathBuf,
@@ -232,6 +243,10 @@ struct State {
     /// Multi-line paste waiting for Enter, since the app did not enable bracketed paste: (pane, text, lines).
     pending_paste: Option<(PaneId, String, usize)>,
     switcher: Option<Switcher>,
+    /// Folder list under the cursor while the focused pane's line reads `cd <partial>`.
+    popup: Option<Popup>,
+    /// The partial name for which Esc hid the popup; cleared when it changes.
+    popup_dismissed: Option<String>,
     /// Commands to type into new panes once their shell is ready (or after a few seconds).
     startup: Vec<(PaneId, String, Instant)>,
     /// Number shown on the Dock icon.
@@ -1674,6 +1689,45 @@ impl State {
         self.window.request_redraw();
     }
 
+    /// Recompute the cd popup from the focused pane's cursor row; called on every redraw.
+    fn refresh_popup(&mut self) {
+        let pane = self.focused();
+        let (pid, cwd) = (pane.session.pid(), pane.session.cwd());
+        let (request, line) = {
+            let term = pane.session.term.lock();
+            let row = pane.claude.is_none().then(|| complete::cursor_row(&term)).flatten();
+            (row.and_then(|row| complete::parse_line(&row)), term.grid().cursor.point.line.0.max(0) as usize)
+        };
+        if request.as_ref().map(|r| &r.prefix) != self.popup_dismissed.as_ref() {
+            self.popup_dismissed = None;
+        }
+        let old = self.popup.take();
+        self.popup = request.filter(|_| self.popup_dismissed.is_none()).filter(|_| session::in_foreground(pid)).and_then(|request| {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            let dir = complete::resolve(&request.dir, &cwd?, &home);
+            let entries = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.metadata().is_ok_and(|m| m.is_dir())).filter_map(|e| e.file_name().into_string().ok());
+            let items = complete::candidates(&request.prefix, entries);
+            if items.is_empty() {
+                return None;
+            }
+            let anchor = (request.start_col, line);
+            let (sel, rows) = match old {
+                Some(old) if old.request == request => (old.sel, old.rows),
+                _ => (None, vec![]),
+            };
+            Some(Popup { request, items, sel, rows, anchor })
+        });
+    }
+
+    /// Type row `i` of the popup into the shell and close it.
+    fn popup_fill(&mut self, i: usize) {
+        let Some(popup) = self.popup.take() else { return };
+        let Some(name) = popup.items.get(i) else { return };
+        self.focused().session.write(complete::type_bytes(&popup.request.prefix, name));
+        self.reset_blink();
+        self.window.request_redraw();
+    }
+
     /// The switcher box, drawn over the panes.
     fn switcher_chrome(&mut self) -> Vec<Chrome> {
         let mut out = vec![];
@@ -2424,6 +2478,8 @@ impl ApplicationHandler<UserEvent> for App {
             search: None,
             pending_paste: None,
             switcher: None,
+            popup: None,
+            popup_dismissed: None,
             startup: vec![],
             badge: 0,
             diff: None,
@@ -3033,6 +3089,7 @@ impl ApplicationHandler<UserEvent> for App {
                     st.renderer.render(&[], &chrome, &[], &mut st.fonts, GUTTER, None);
                     return;
                 }
+                st.refresh_popup();
                 let chrome = st.chrome();
                 let overlay = st.switcher_chrome();
                 // Hit-boxes were rebuilt: the hand cursor follows panel changes under a still mouse.
