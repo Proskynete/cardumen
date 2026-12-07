@@ -193,8 +193,8 @@ struct State {
     last_click: Option<(Instant, Point, u8)>,
     scroll_px: f64,
     pressed_button: Option<(PaneId, u8)>,
-    /// Tab being renamed and its edit buffer.
-    renaming: Option<(usize, String)>,
+    /// Tab being renamed, its edit buffer and the caret's byte offset in it.
+    renaming: Option<(usize, String, usize)>,
     /// IME composition in progress (dead key pending), drawn at the cursor.
     preedit: String,
     last_tab_click: Option<(Instant, usize)>,
@@ -1801,18 +1801,20 @@ impl State {
             let close_w = 22.0 * s;
             let mut text_x = x + TAB_PAD * s;
             let mut max_w = rect.w - 2.0 * TAB_PAD * s - if show_close { close_w } else { 0.0 };
-            let (text, editing) = match &self.renaming {
-                Some((j, buf)) if *j == i => (format!("{buf}{}", self.preedit), true),
-                _ => (self.tab_title(i), false),
+            // The caret's byte offset in `text`, with the IME preedit inserted there.
+            let (text, caret) = match &self.renaming {
+                Some((j, buf, c)) if *j == i => (format!("{}{}{}", &buf[..*c], self.preedit, &buf[*c..]), Some(c + self.preedit.len())),
+                _ => (self.tab_title(i), None),
             };
+            let editing = caret.is_some();
             if !editing && self.tab_waiting(i) {
                 out.push(Chrome::Round { rect: Rect { x: text_x, y: top + h / 2.0 - 3.5 * s, w: 7.0 * s, h: 7.0 * s }, radius: 3.5 * s, color: WARM });
                 text_x += 13.0 * s;
                 max_w -= 13.0 * s;
             }
-            if editing {
-                // Caret after the text (clamped to the tab), in the accent colour.
-                let tw = self.fonts.run(&text, Face::Sans, px, active).width.min(max_w);
+            if let Some(c) = caret {
+                // Caret at the cursor (clamped to the tab), in the accent colour.
+                let tw = self.fonts.run(&text[..c], Face::Sans, px, active).width.min(max_w);
                 out.push(Chrome::Rect { rect: Rect { x: text_x + tw + s, y: text_y, w: 2.0 * s, h: px * 1.3 }, color: theme::ACCENT });
             }
             out.push(label(text_x, text_y, text, Face::Sans, px, active, if active { theme::FOREGROUND } else { theme::MUTED }, max_w));
@@ -2279,13 +2281,14 @@ impl State {
         self.commit_rename();
         self.tabs.select(i);
         let current = self.tabs.list[i].name.clone().unwrap_or_else(|| self.tab_title(i));
-        self.renaming = Some((i, current));
+        let end = current.len();
+        self.renaming = Some((i, current, end));
         self.window.request_redraw();
     }
 
     /// Save the edited name; an empty name goes back to the automatic title.
     fn commit_rename(&mut self) {
-        if let Some((i, name)) = self.renaming.take() {
+        if let Some((i, name, _)) = self.renaming.take() {
             if let Some(tab) = self.tabs.list.get_mut(i) {
                 let name = name.trim();
                 tab.name = (!name.is_empty()).then(|| name.to_string());
@@ -2621,8 +2624,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 st.preedit.clear();
-                if let Some((_, buf)) = st.renaming.as_mut() {
-                    buf.extend(text.chars().filter(|c| !c.is_control()));
+                if let Some((_, buf, c)) = st.renaming.as_mut() {
+                    let add: String = text.chars().filter(|c| !c.is_control()).collect();
+                    buf.insert_str(*c, &add);
+                    *c += add.len();
                 } else if let Some(sw) = st.switcher.as_mut() {
                     sw.query.extend(text.chars().filter(|c| !c.is_control()));
                     sw.sel = 0;
@@ -2656,8 +2661,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                if let Some((_, buf)) = st.renaming.as_mut() {
-                    match input::edit_line(buf, &event.logical_key, event.text.as_deref(), st.mods) {
+                if let Some((_, buf, c)) = st.renaming.as_mut() {
+                    match input::edit_at(buf, c, &event.logical_key, event.text.as_deref(), st.mods) {
                         input::Edit::Continue => st.window.request_redraw(),
                         input::Edit::Commit => st.commit_rename(),
                         input::Edit::Cancel => {
@@ -2892,7 +2897,7 @@ impl ApplicationHandler<UserEvent> for App {
                             st.dragging_tab = Some(TabDrag { index: i, press_x: x, grab: x - slot_x, moving: false });
                             if double {
                                 st.start_rename(i);
-                            } else if st.renaming.as_ref().is_none_or(|(j, _)| *j != i) {
+                            } else if st.renaming.as_ref().is_none_or(|(j, ..)| *j != i) {
                                 st.commit_rename();
                                 st.tabs.select(i);
                                 st.after_tab_change();
