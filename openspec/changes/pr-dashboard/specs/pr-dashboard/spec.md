@@ -32,7 +32,7 @@ The dashboard SHALL have three sections, shown as tabs with their counts:
 - **THEN** "Este repo" shows "Fuera de un repo con GitHub/GitLab"
 
 ### Requirement: Rows
-Each row SHALL show: the provider mark ("GH" or "GL"), the repository path, the number ("#103" or "!41"), the title, the author, the CI state ("✓", "✗", "●" or nothing, as in session-context), the review state (draft, abierto, aprobado or cambios pedidos), the lines added and removed, and the update time as relative Spanish text ("hace 3 h", "hace 2 d"). Text that does not fit SHALL be cut with "…".
+Each row SHALL show: the provider mark ("GH" or "GL"), the repository path, the number ("#103" or "!41"), the title, the author, the CI state ("✓", "✗", "●" or nothing, as in session-context), the review state (draft, abierto, aprobado or cambios pedidos), the lines added and removed, and the update time as relative Spanish text ("hace 3 h", "hace 2 d", "hace 2 años"). Text that does not fit SHALL be cut with "…".
 
 #### Scenario: Draft with failing CI
 - **WHEN** a PR is a draft and its last commit's checks have one failure
@@ -46,7 +46,7 @@ The selected row's details SHALL show on the right: title, the description as Ma
 - **THEN** the preview shows "Cargando…" and then !41's description, pipeline jobs and reviewers
 
 ### Requirement: Navigation and actions
-Up/Down or j/k SHALL move the selection, and a click SHALL select a row. Enter or "o" SHALL open the selected PR/MR in the browser. "y" SHALL copy its URL to the clipboard. "c" SHALL open its source branch in a worktree tab: fetch the branch from the remote, then reuse or create the worktree as in change-worktree, and open a tab there. This needs a pane open in a clone of the PR's repository. Otherwise, and for PRs from forks, "c" SHALL show why it is not available and do nothing. The dashboard SHALL NOT approve, merge, comment on or change any PR/MR.
+Up/Down or j/k SHALL move the selection. A click on a row SHALL select it and open its PR/MR in the browser, and the pointer SHALL be a hand over rows. Enter or "o" SHALL open the selected PR/MR in the browser. "y" SHALL copy its URL to the clipboard. "c" SHALL open its source branch in a worktree tab: fetch the branch from the remote, then reuse or create the worktree as in change-worktree, and open a tab there. This needs a pane open in a clone of the PR's repository. Otherwise, and for PRs from forks, "c" SHALL show why it is not available and do nothing. The dashboard SHALL NOT approve, merge, comment on or change any PR/MR.
 
 #### Scenario: Check out
 - **WHEN** a pane is open in a clone of `Proskynete/cardumen` and the user presses "c" on #28 (branch `fix/glab-error-banner`)
@@ -55,6 +55,10 @@ Up/Down or j/k SHALL move the selection, and a click SHALL select a row. Enter o
 #### Scenario: Repo not open
 - **WHEN** no pane is in a clone of the PR's repository and the user presses "c"
 - **THEN** a notice says "Abre un panel en <repo> para hacer checkout" and nothing else happens
+
+#### Scenario: Click a row
+- **WHEN** the user clicks the row of #172
+- **THEN** #172 is selected, its preview shows, and its page opens in the browser
 
 #### Scenario: Copy URL
 - **WHEN** the user presses "y" on #103
@@ -70,3 +74,15 @@ Lists SHALL be fetched off the UI thread when the dashboard opens, reused if the
 #### Scenario: Closed dashboard
 - **WHEN** the dashboard has never been opened
 - **THEN** no `gh api graphql` or `glab api graphql` process runs
+
+### Requirement: Date range
+The dashboard SHALL filter every section by the last update of the PR/MR, with the presets "7 días", "30 días", "90 días", "1 año" and "Todo" (no filter, the default). The presets SHALL show as clickable chips above the rows, with the active one highlighted, and "f" SHALL move to the next preset. The filter SHALL be applied by the GitHub and GitLab queries (update date on or after today minus the preset), so the 30-row limit counts only matching PRs/MRs. Changing the preset SHALL refetch. The chosen preset SHALL stay while Cardumen runs, also across closing and reopening the dashboard. Cached lists SHALL be reused only for the same preset.
+
+#### Scenario: Last month
+- **WHEN** the user clicks "30 días" on 2026-12-15
+- **THEN** both providers are queried for PRs/MRs updated on or after 2026-11-15, and "Por revisar" no longer lists a PR last updated 8 years ago
+
+#### Scenario: Reopen
+- **WHEN** the user chose "7 días", closed the dashboard and opens it again
+- **THEN** "7 días" is still active
+

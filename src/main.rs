@@ -87,6 +87,8 @@ const DIFF_FOOT_H: f32 = 32.0;
 /// PR dashboard: row height, and the content width under which the preview goes below the table.
 const PRS_ROW_H: f32 = 48.0;
 const PRS_WIDE: f32 = 900.0;
+/// Height of the date range chips above the rows.
+const PRS_CHIPS_H: f32 = 36.0;
 /// A dashboard list younger than this is reused when it opens again.
 const PRS_FRESH: Duration = Duration::from_secs(120);
 
@@ -177,6 +179,8 @@ enum UiHit {
     PrsTab(usize),
     /// A row of the PR dashboard.
     PrsRow(usize),
+    /// A date range chip of the PR dashboard.
+    PrsRange(usize),
     ClosePrs,
 }
 
@@ -334,8 +338,10 @@ struct State {
     prs: Option<PrsView>,
     /// Review comments on diff lines per repository, until sent to Claude.
     comments: HashMap<PathBuf, Vec<review::Comment>>,
-    /// The last dashboard lists: when, and for which focused directory.
-    prs_cache: Option<(Instant, Option<PathBuf>, prs::Dashboard)>,
+    /// The last dashboard lists: when, for which focused directory and date range.
+    prs_cache: Option<(Instant, Option<PathBuf>, prs::Range, prs::Dashboard)>,
+    /// The dashboard's date range, kept across openings.
+    prs_range: prs::Range,
     /// Hand cursor shown: the mouse is over a clickable link.
     pointer: bool,
     /// Image under the mouse while Cmd is held.
@@ -1436,13 +1442,14 @@ impl State {
             return;
         }
         let dir = self.focused_dir();
-        let cached = self.prs_cache.as_ref().filter(|(at, d, _)| at.elapsed() < PRS_FRESH && *d == dir);
+        let range = self.prs_range;
+        let cached = self.prs_cache.as_ref().filter(|(at, d, r, _)| at.elapsed() < PRS_FRESH && *d == dir && *r == range);
         self.prs = Some(PrsView {
             section,
             sel: 0,
             scroll: 0.0,
             preview_scroll: 0.0,
-            data: cached.map(|(_, _, d)| d.clone()),
+            data: cached.map(|(.., d)| d.clone()),
             fetched: cached.map(|(at, ..)| *at),
             loading: false,
             details: HashMap::new(),
@@ -1467,17 +1474,23 @@ impl State {
         v.loading = true;
         let dir = self.focused_dir();
         let panes: Vec<PathBuf> = self.panes.values().filter_map(|p| p.ctx.as_ref().map(|c| c.repo.clone())).collect();
-        let proxy = self.proxy.clone();
+        let (proxy, range) = (self.proxy.clone(), self.prs_range);
         let _ = std::thread::Builder::new().name("prs".into()).spawn(move || {
-            let dash = prs::load(dir.as_deref(), &panes);
-            let _ = proxy.send_event(UserEvent::Prs(dir, Box::new(dash)));
+            let dash = prs::load(dir.as_deref(), &panes, range);
+            let _ = proxy.send_event(UserEvent::Prs(dir, range, Box::new(dash)));
         });
         self.window.request_redraw();
     }
 
-    fn prs_loaded(&mut self, dir: Option<PathBuf>, dash: prs::Dashboard) {
-        self.prs_cache = Some((Instant::now(), dir, dash.clone()));
+    fn prs_loaded(&mut self, dir: Option<PathBuf>, range: prs::Range, dash: prs::Dashboard) {
+        self.prs_cache = Some((Instant::now(), dir, range, dash.clone()));
         let Some(v) = self.prs.as_mut() else { return };
+        v.loading = false;
+        // An answer for a range no longer chosen: a newer request is on its way.
+        if range != self.prs_range {
+            self.load_prs();
+            return;
+        }
         // Keep the selected PR selected across a refresh.
         let url = v.data.as_ref().and_then(|d| d.rows[v.section.index()].get(v.sel)).map(|r| r.url.clone());
         let sel = url.and_then(|u| dash.rows[v.section.index()].iter().position(|r| r.url == u)).unwrap_or(0);
@@ -1492,6 +1505,19 @@ impl State {
     /// Rows of the dashboard's current section.
     fn prs_rows(&self) -> &[prs::Row] {
         self.prs.as_ref().and_then(|v| v.data.as_ref().map(|d| d.rows[v.section.index()].as_slice())).unwrap_or(&[])
+    }
+
+    /// Choose the date range and fetch again.
+    fn prs_set_range(&mut self, range: prs::Range) {
+        if range == self.prs_range {
+            return;
+        }
+        self.prs_range = range;
+        if let Some(v) = self.prs.as_mut() {
+            v.scroll = 0.0;
+            v.sel = 0;
+        }
+        self.load_prs();
     }
 
     fn prs_section(&mut self, section: prs::Section) {
@@ -1587,7 +1613,7 @@ impl State {
     fn prs_list(&self) -> Rect {
         let s = self.scale();
         let table = self.prs_geom().0;
-        let top = table.y + 8.0 * s + self.prs_messages().len() as f32 * 22.0 * s;
+        let top = table.y + PRS_CHIPS_H * s + 8.0 * s + self.prs_messages().len() as f32 * 22.0 * s;
         Rect { x: table.x, y: top, w: table.w, h: (table.y + table.h - 30.0 * s - top).max(0.0) }
     }
 
@@ -1634,6 +1660,7 @@ impl State {
                 "j" => self.prs_select(sel + 1),
                 "k" => self.prs_select(sel.saturating_sub(1)),
                 "r" => self.load_prs(),
+                "f" => self.prs_set_range(self.prs_range.next()),
                 "o" => {
                     if let Some(r) = row {
                         links::open(&r.url);
@@ -1729,13 +1756,29 @@ impl State {
             out.push(Chrome::Rect { rect: Rect { x: table.x, y: preview.y - s, w: table.w, h: s }, color: HAIRLINE });
         }
 
+        // Date range chips.
+        let (cy, cpx) = (table.y + 10.0 * s, 11.5 * s);
+        let mut cx = table.x + 16.0 * s;
+        let lw = self.fonts.run("Actualizados en", Face::Sans, cpx, false).width;
+        out.push(label(cx, cy + 3.0 * s, "Actualizados en".into(), Face::Sans, cpx, false, theme::MUTED, lw + s));
+        cx += lw + 10.0 * s;
+        for (i, range) in prs::Range::ALL.into_iter().enumerate() {
+            let on = range == self.prs_range;
+            let w = self.fonts.run(range.label(), Face::Sans, cpx, on).width + 16.0 * s;
+            let chip = Rect { x: cx, y: cy, w, h: 21.0 * s };
+            out.push(Chrome::Round { rect: chip, radius: 10.5 * s, color: if on { mix(theme::ACCENT, theme::BACKGROUND, 0.22) } else { CARD } });
+            out.push(label(cx + 8.0 * s, cy + 3.0 * s, range.label().into(), Face::Sans, cpx, on, if on { theme::FOREGROUND } else { theme::MUTED }, w));
+            self.ui_hits.push((chip, UiHit::PrsRange(i)));
+            cx += w + 6.0 * s;
+        }
+
         // Messages, then the rows.
-        let mut y = table.y + 8.0 * s;
+        let mut y = table.y + PRS_CHIPS_H * s + 8.0 * s;
         for (text, color) in messages {
             out.push(label(table.x + 16.0 * s, y, text, Face::Sans, 12.5 * s, false, color, table.w - 32.0 * s));
             y += 22.0 * s;
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let now = prs::now();
         let row_h = PRS_ROW_H * s;
         v.scroll = diff::clamp(v.scroll, rows.len(), row_h, list.h);
         for i in diff::visible(v.scroll, rows.len(), row_h, list.h) {
@@ -1794,7 +1837,7 @@ impl State {
         let (text, color) = match &v.notice {
             Some((t, true)) => (t.clone(), WARM),
             Some((t, false)) => (t.clone(), theme::ACCENT),
-            None => ("↑↓ elegir · ⏎ abrir · y copiar URL · c checkout · ⇥ sección".into(), theme::MUTED),
+            None => ("clic o ⏎ abrir · ↑↓ elegir · y copiar URL · c checkout · f fechas · ⇥ sección".into(), theme::MUTED),
         };
         out.push(label(table.x + 16.0 * s, ny, text, Face::Sans, 11.5 * s, false, color, table.w - 32.0 * s));
 
@@ -2726,7 +2769,7 @@ impl State {
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
         let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
         let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some());
-        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_)) && r.contains(x, y));
+        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
             self.pointer = over_link;
@@ -3270,6 +3313,7 @@ impl ApplicationHandler<UserEvent> for App {
             prs: None,
             comments: HashMap::new(),
             prs_cache: None,
+            prs_range: prs::Range::default(),
             pointer: false,
             preview: None,
             meta_alt: false,
@@ -3343,8 +3387,8 @@ impl ApplicationHandler<UserEvent> for App {
                 st.diff_loaded(repo, d);
                 return;
             }
-            UserEvent::Prs(dir, dash) => {
-                st.prs_loaded(dir, *dash);
+            UserEvent::Prs(dir, range, dash) => {
+                st.prs_loaded(dir, range, *dash);
                 return;
             }
             UserEvent::PrDetailDue(url) => {
@@ -3809,6 +3853,13 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         Some(UiHit::PrsRow(i)) => {
                             st.prs_select(i);
+                            if let Some(url) = st.prs_rows().get(i).map(|r| r.url.clone()) {
+                                links::open(&url);
+                            }
+                            return;
+                        }
+                        Some(UiHit::PrsRange(i)) => {
+                            st.prs_set_range(prs::Range::ALL[i]);
                             return;
                         }
                         Some(UiHit::ClosePrs) => {
