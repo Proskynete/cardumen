@@ -1,3 +1,4 @@
+mod code;
 mod config;
 mod context;
 mod diff;
@@ -8,7 +9,10 @@ mod input;
 mod layout;
 mod links;
 mod markdown;
+mod notify;
+mod prs;
 mod renderer;
+mod review;
 mod search;
 mod session;
 mod session_file;
@@ -78,6 +82,13 @@ const DIFF_FILE_H: f32 = 32.0;
 const DIFF_ROW_H: f32 = 18.0;
 const DOC_PX: f32 = 13.5;
 const DOC_LINE_H: f32 = 21.0;
+/// Diff viewer footer: comment field, comment count, hints.
+const DIFF_FOOT_H: f32 = 32.0;
+/// PR dashboard: row height, and the content width under which the preview goes below the table.
+const PRS_ROW_H: f32 = 48.0;
+const PRS_WIDE: f32 = 900.0;
+/// A dashboard list younger than this is reused when it opens again.
+const PRS_FRESH: Duration = Duration::from_secs(120);
 
 const BLINK: Duration = Duration::from_millis(530);
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -132,6 +143,9 @@ struct Pane {
     last_message: Option<String>,
     /// Model and effort of Claude's last reply, e.g. "Fable 5.1 · high".
     model: Option<String>,
+    /// Prompt size of Claude's last reply, and output tokens of the whole session.
+    context_tokens: Option<u64>,
+    generated: Option<u64>,
     /// The user looked at this pane since Claude last finished or asked.
     seen: bool,
 }
@@ -147,10 +161,23 @@ enum UiHit {
     DiffFile(usize),
     /// A file in the diff viewer's list.
     DiffRow(usize),
+    /// A line of the diff viewer's selected file.
+    DiffLine(usize),
     CloseDiff,
     CloseDoc,
     /// A link in the panel: index into `State::links`.
     Link(usize),
+    /// The panel's title: a double click renames the active tab.
+    PanelTitle,
+    /// The panel's Claude card: opens the whole message (`State::panel_text`).
+    ClaudeMessage,
+    /// The panel's "Ver los N abiertos": opens the PR dashboard on "Este repo".
+    OpenPrs,
+    /// A section tab of the PR dashboard.
+    PrsTab(usize),
+    /// A row of the PR dashboard.
+    PrsRow(usize),
+    ClosePrs,
 }
 
 /// Quick switcher (Cmd+P).
@@ -194,15 +221,56 @@ struct DiffView {
     list_scroll: f32,
     /// File to select when the data arrives.
     want: Option<String>,
+    /// The pane the viewer was opened from: comments are sent there.
+    pane: PaneId,
+    /// Selected lines of the current file (anchor, end), as row indices.
+    sel: Option<(usize, usize)>,
+    /// The comment being typed for the selection.
+    field: Option<String>,
+    /// The last action's message; `true` when it is an error.
+    notice: Option<(String, bool)>,
 }
 
-/// A Markdown file over the pane area, from Cmd+click on a `.md` path.
+/// Markdown over the pane area: a `.md` file (Cmd+click on its path) or
+/// Claude's last message (click on the panel's Claude card).
 struct DocView {
-    path: PathBuf,
+    /// Header line: the file's path, or what the text is.
+    title: String,
     text: String,
     scroll: f32,
     /// Lines wrapped for a text width, kept while the width holds.
     wrapped: Option<(f32, Vec<Vec<MdWord>>)>,
+    /// A source file shown as code instead of Markdown.
+    code: Option<CodeView>,
+}
+
+/// A text file in the viewer: its lines, language and the line asked for.
+struct CodeView {
+    lines: Vec<String>,
+    lang: code::Lang,
+    /// 0-based line to highlight.
+    target: Option<usize>,
+    /// Shown instead of the lines (too big, binary, unreadable).
+    notice: Option<String>,
+}
+
+/// The PR/MR dashboard (Cmd+E) over the pane area.
+struct PrsView {
+    section: prs::Section,
+    sel: usize,
+    /// Table scroll in pixels, whole rows.
+    scroll: f32,
+    preview_scroll: f32,
+    data: Option<prs::Dashboard>,
+    fetched: Option<Instant>,
+    loading: bool,
+    /// Details by URL, kept while the dashboard is open.
+    details: HashMap<String, Result<prs::Detail, String>>,
+    loading_detail: Option<String>,
+    /// The last action's message; `true` when it is an error.
+    notice: Option<(String, bool)>,
+    /// Preview lines wrapped for (row URL + whether details are in, width).
+    wrapped: Option<(String, f32, Vec<Vec<MdWord>>)>,
 }
 
 enum TabHit {
@@ -237,6 +305,8 @@ struct State {
     /// IME composition in progress (dead key pending), drawn at the cursor.
     preedit: String,
     last_tab_click: Option<(Instant, usize)>,
+    /// Last click on the panel's title, to tell a double click.
+    last_title_click: Option<Instant>,
     dragging_tab: Option<TabDrag>,
     /// Drawn x of each tab (by tab id), eased towards its slot every frame.
     tab_x: HashMap<u64, f32>,
@@ -259,6 +329,13 @@ struct State {
     ui_hits: Vec<(Rect, UiHit)>,
     /// URLs behind `UiHit::Link`, rebuilt with the hit-boxes every frame.
     links: Vec<String>,
+    /// Text of the panel's Claude card as last drawn, opened whole by `UiHit::ClaudeMessage`.
+    panel_text: Option<String>,
+    prs: Option<PrsView>,
+    /// Review comments on diff lines per repository, until sent to Claude.
+    comments: HashMap<PathBuf, Vec<review::Comment>>,
+    /// The last dashboard lists: when, and for which focused directory.
+    prs_cache: Option<(Instant, Option<PathBuf>, prs::Dashboard)>,
     /// Hand cursor shown: the mouse is over a clickable link.
     pointer: bool,
     /// Image under the mouse while Cmd is held.
@@ -322,7 +399,7 @@ impl State {
 
     /// Something is drawn instead of the pane cards.
     fn overlay(&self) -> bool {
-        self.diff.is_some() || self.doc.is_some()
+        self.diff.is_some() || self.doc.is_some() || self.prs.is_some()
     }
 
     /// Tell the context worker which shells exist.
@@ -394,7 +471,7 @@ impl State {
         };
         match session {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, last_message: None, model: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, last_message: None, model: None, context_tokens: None, generated: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -577,7 +654,11 @@ impl State {
                 let pane = self.panes.get(&id);
                 let state = pane.and_then(|p| p.claude);
                 let ctx = pane.and_then(|p| p.ctx.as_deref());
-                let (dot, detail) = match state {
+                let pct = pane.filter(|_| state.is_some()).and_then(|p| p.context_tokens).map(|used| {
+                    let window = context::context_window(used, self.config.context_window);
+                    format!(" · {}%", (used * 100 / window.max(1)).min(100))
+                });
+                let (dot, mut detail) = match state {
                     Some(st) => match st.claude {
                         status::Claude::Waiting => (WARM, format!("te espera · {}", status::elapsed(st.since))),
                         status::Claude::Working => (theme::ACCENT, format!("trabajando · {}", status::elapsed(st.since))),
@@ -585,6 +666,7 @@ impl State {
                     },
                     None => (theme::MUTED, "sin Claude".into()),
                 };
+                detail.push_str(pct.as_deref().unwrap_or(""));
                 let badge = match (state.map(|s| s.claude), ctx) {
                     (Some(status::Claude::Waiting), _) => Some(("te toca".to_string(), WARM)),
                     (_, Some(c)) => Some((c.step().label(), theme::MUTED)),
@@ -685,9 +767,21 @@ impl State {
         let title = self.tabs.active().name.clone().unwrap_or_else(|| self.pane_label(id));
         let ctx = pane.ctx.clone();
         let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
+        let (context_tokens, generated) = (pane.context_tokens, pane.generated);
 
         let mut y = BAR_H * s;
-        out.push(label(left, y, title, Face::Sans, 16.0 * s, true, theme::FOREGROUND, tw));
+        let title_px = 16.0 * s;
+        match &self.renaming {
+            // Renaming the active tab: its edit buffer, with the IME preedit and the caret.
+            Some((i, buf, c)) if *i == self.tabs.active => {
+                let text = format!("{}{}{}", &buf[..*c], self.preedit, &buf[*c..]);
+                let cw = self.fonts.run(&text[..c + self.preedit.len()], Face::Sans, title_px, true).width.min(tw);
+                out.push(Chrome::Rect { rect: Rect { x: left + cw + s, y, w: 2.0 * s, h: title_px * 1.3 }, color: theme::ACCENT });
+                out.push(label(left, y, text, Face::Sans, title_px, true, theme::FOREGROUND, tw));
+            }
+            _ => out.push(label(left, y, title, Face::Sans, title_px, true, theme::FOREGROUND, tw)),
+        }
+        self.ui_hits.push((Rect { x: left, y: y - 4.0 * s, w: tw, h: 28.0 * s }, UiHit::PanelTitle));
         y += 30.0 * s;
         // Resumen / Cambios switch.
         let mut x = left;
@@ -774,6 +868,21 @@ impl State {
             out.push(label(left, y, m, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
             y += 24.0 * s;
         }
+        if let Some(used) = context_tokens.filter(|_| claude.is_some()) {
+            let window = context::context_window(used, self.config.context_window);
+            let pct = (used * 100 / window.max(1)).min(100);
+            let mut text = format!("Contexto {} de {} · {pct}%", context::tokens_short(used), context::tokens_short(window));
+            if let Some(g) = generated {
+                text.push_str(&format!(" · {} generados", context::tokens_short(g)));
+            }
+            out.push(label(left, y, text, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
+            y += 19.0 * s;
+            let bar = Rect { x: left, y, w: tw, h: 3.0 * s };
+            out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
+            let color = if pct >= 80 { WARM } else { theme::ACCENT };
+            out.push(Chrome::Round { rect: Rect { w: (tw * pct as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
+            y += 14.0 * s;
+        }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
         let (pill, text) = match (claude, ask, last) {
@@ -783,7 +892,7 @@ impl State {
             (Some(_), _, None) => (Some(("trabajando", theme::ACCENT)), None),
             (None, _, None) => (None, Some("Sin sesión de Claude en este panel.".into())),
         };
-        let mut lines = text.map(|t| self.wrap_md(&t, body_px, tw - 24.0 * s)).unwrap_or_default();
+        let mut lines = text.as_ref().map(|t| self.wrap_md(t, body_px, tw - 24.0 * s)).unwrap_or_default();
         let cut = lines.len() > 8;
         lines.truncate(8);
         if cut {
@@ -795,7 +904,8 @@ impl State {
                 l.push(MdWord { x, text: "…".into(), style: markdown::Style::Plain, url: None });
             }
         }
-        let card_h = 20.0 * s + lines.len() as f32 * line_h + if pill.is_some() { 24.0 * s } else { 0.0 };
+        let more_h = if cut { 24.0 * s } else { 0.0 };
+        let card_h = 20.0 * s + lines.len() as f32 * line_h + if pill.is_some() { 24.0 * s } else { 0.0 } + more_h;
         out.push(Chrome::Round { rect: Rect { x: left, y, w: tw, h: card_h }, radius: 12.0 * s, color: CARD });
         let mut cy = y + 10.0 * s;
         if let Some((t, c)) = pill {
@@ -803,6 +913,15 @@ impl State {
             cy += 24.0 * s;
         }
         self.draw_md(out, &lines, left + 12.0 * s, cy, body_px, line_h, tw - 24.0 * s);
+        if cut {
+            let more_y = cy + lines.len() as f32 * line_h + 6.0 * s;
+            out.push(label(left + 12.0 * s, more_y, "Ver completo ›".into(), Face::Sans, 12.0 * s, false, theme::ACCENT, tw - 24.0 * s));
+        }
+        // After the card's own links, so a click on one of them still opens it.
+        if text.is_some() {
+            self.ui_hits.push((Rect { x: left, y, w: tw, h: card_h }, UiHit::ClaudeMessage));
+        }
+        self.panel_text = text;
         y += card_h + 16.0 * s;
 
         // PR / MR: this branch's (even if merged) first, then the newest open ones.
@@ -869,15 +988,10 @@ impl State {
         // More open than shown: link to the full list.
         let shown_open = ctx.open.list.len().min(context::PR_LIST_SHOWN);
         if total > shown_open {
-            let url = ctx.open.list.first().and_then(|p| links::pr_list_url(&p.url));
             let text = format!("Ver los {}{} abiertos", total, if total >= context::PR_LIST_LIMIT { "+" } else { "" });
             let w = self.fonts.run(&text, Face::Sans, 12.0 * s, false).width;
-            let color = if url.is_some() { theme::ACCENT } else { theme::MUTED };
-            out.push(label(left, y, text, Face::Sans, 12.0 * s, false, color, tw));
-            if let Some(url) = url {
-                self.ui_hits.push((Rect { x: left, y, w, h: 18.0 * s }, UiHit::Link(self.links.len())));
-                self.links.push(url);
-            }
+            out.push(label(left, y, text, Face::Sans, 12.0 * s, false, theme::ACCENT, tw));
+            self.ui_hits.push((Rect { x: left, y, w, h: 18.0 * s }, UiHit::OpenPrs));
             y += 26.0 * s;
         }
         y += 8.0 * s;
@@ -1173,7 +1287,10 @@ impl State {
                     self.diff_select(i);
                 }
             }
-            _ => self.diff = Some(DiffView { repo, data: None, loading: false, file: 0, scroll: 0.0, list_scroll: 0.0, want }),
+            _ => {
+                let pane = self.focused_id();
+                self.diff = Some(DiffView { repo, data: None, loading: false, file: 0, scroll: 0.0, list_scroll: 0.0, want, pane, sel: None, field: None, notice: None })
+            }
         }
         self.load_diff();
     }
@@ -1200,6 +1317,8 @@ impl State {
         let same = shown.as_deref() == d.files.get(i).map(|f| f.path.as_str());
         v.data = Some(d);
         v.loading = false;
+        v.sel = None;
+        v.field = None;
         if same {
             v.file = i;
         } else {
@@ -1216,7 +1335,7 @@ impl State {
         let list_w = DIFF_LIST_W * s;
         let list = Rect { x: r.x, y: top + 6.0 * s, w: list_w, h: r.y + r.h - top - 12.0 * s };
         let body_y = top + DIFF_FILE_H * s;
-        let body = Rect { x: r.x + list_w + s, y: body_y, w: r.w - list_w - s, h: r.y + r.h - body_y - 8.0 * s };
+        let body = Rect { x: r.x + list_w + s, y: body_y, w: r.w - list_w - s, h: r.y + r.h - body_y - 8.0 * s - DIFF_FOOT_H * s };
         (list, body)
     }
 
@@ -1230,6 +1349,8 @@ impl State {
         }
         v.file = i.min(n - 1);
         v.scroll = 0.0;
+        v.sel = None;
+        v.field = None;
         v.list_scroll = diff::reveal(v.list_scroll, v.file, DIFF_LIST_ROW_H * s, list.h);
         self.window.request_redraw();
     }
@@ -1250,7 +1371,21 @@ impl State {
     }
 
     /// Keys while the viewer is open (no Cmd).
-    fn diff_key(&mut self, key: &Key) {
+    fn diff_key(&mut self, key: &Key, text: Option<&str>) {
+        let mods = self.mods;
+        if let Some(field) = self.diff.as_mut().and_then(|v| v.field.as_mut()) {
+            match input::edit_line(field, key, text, mods) {
+                input::Edit::Commit => self.diff_save_comment(),
+                input::Edit::Cancel => {
+                    if let Some(v) = self.diff.as_mut() {
+                        v.field = None;
+                    }
+                }
+                input::Edit::Continue => {}
+            }
+            self.window.request_redraw();
+            return;
+        }
         let row = DIFF_ROW_H * self.scale();
         let page = (self.diff_geom().1.h / row).floor().max(1.0) * row;
         let file = self.diff.as_ref().map_or(0, |v| v.file);
@@ -1269,10 +1404,527 @@ impl State {
                 "n" => self.diff_select(file + 1),
                 "p" => self.diff_select(file.saturating_sub(1)),
                 "r" => self.load_diff(),
+                "c" => self.diff_comment(),
+                "u" => self.diff_undo_comment(),
+                "s" => self.diff_send(),
+                "v" => self.diff_view_file(),
                 _ => {}
             },
             _ => {}
         }
+    }
+
+    /// Cmd+E: open the PR dashboard on "Míos", or close it.
+    fn toggle_prs(&mut self) {
+        if self.prs.take().is_some() {
+            self.window.request_redraw();
+        } else {
+            self.open_prs(prs::Section::Mine);
+        }
+    }
+
+    /// The focused pane's repository, else its directory.
+    fn focused_dir(&self) -> Option<PathBuf> {
+        let pane = self.focused();
+        pane.ctx.as_ref().map(|c| c.repo.clone()).or_else(|| pane.session.cwd())
+    }
+
+    /// Open the dashboard on `section` (or switch to it), reusing a fresh list for the same repo.
+    fn open_prs(&mut self, section: prs::Section) {
+        if self.prs.is_some() {
+            self.prs_section(section);
+            return;
+        }
+        let dir = self.focused_dir();
+        let cached = self.prs_cache.as_ref().filter(|(at, d, _)| at.elapsed() < PRS_FRESH && *d == dir);
+        self.prs = Some(PrsView {
+            section,
+            sel: 0,
+            scroll: 0.0,
+            preview_scroll: 0.0,
+            data: cached.map(|(_, _, d)| d.clone()),
+            fetched: cached.map(|(at, ..)| *at),
+            loading: false,
+            details: HashMap::new(),
+            loading_detail: None,
+            notice: None,
+            wrapped: None,
+        });
+        if cached.is_some() {
+            self.prs_select(0);
+        } else {
+            self.load_prs();
+        }
+        self.window.request_redraw();
+    }
+
+    /// Fetch the lists off the UI thread; the old rows stay while it runs.
+    fn load_prs(&mut self) {
+        let Some(v) = self.prs.as_mut() else { return };
+        if v.loading {
+            return;
+        }
+        v.loading = true;
+        let dir = self.focused_dir();
+        let panes: Vec<PathBuf> = self.panes.values().filter_map(|p| p.ctx.as_ref().map(|c| c.repo.clone())).collect();
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("prs".into()).spawn(move || {
+            let dash = prs::load(dir.as_deref(), &panes);
+            let _ = proxy.send_event(UserEvent::Prs(dir, Box::new(dash)));
+        });
+        self.window.request_redraw();
+    }
+
+    fn prs_loaded(&mut self, dir: Option<PathBuf>, dash: prs::Dashboard) {
+        self.prs_cache = Some((Instant::now(), dir, dash.clone()));
+        let Some(v) = self.prs.as_mut() else { return };
+        // Keep the selected PR selected across a refresh.
+        let url = v.data.as_ref().and_then(|d| d.rows[v.section.index()].get(v.sel)).map(|r| r.url.clone());
+        let sel = url.and_then(|u| dash.rows[v.section.index()].iter().position(|r| r.url == u)).unwrap_or(0);
+        v.data = Some(dash);
+        v.fetched = Some(Instant::now());
+        v.loading = false;
+        v.details.clear();
+        v.wrapped = None;
+        self.prs_select(sel);
+    }
+
+    /// Rows of the dashboard's current section.
+    fn prs_rows(&self) -> &[prs::Row] {
+        self.prs.as_ref().and_then(|v| v.data.as_ref().map(|d| d.rows[v.section.index()].as_slice())).unwrap_or(&[])
+    }
+
+    fn prs_section(&mut self, section: prs::Section) {
+        let Some(v) = self.prs.as_mut() else { return };
+        if v.section != section {
+            v.section = section;
+            v.scroll = 0.0;
+            self.prs_select(0);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Select row `i` (clamped), keep it in view, and ask for its details.
+    fn prs_select(&mut self, i: usize) {
+        let n = self.prs_rows().len();
+        let row_h = PRS_ROW_H * self.scale();
+        let list_h = self.prs_list().h;
+        let Some(v) = self.prs.as_mut() else { return };
+        let i = i.min(n.saturating_sub(1));
+        if i != v.sel {
+            v.preview_scroll = 0.0;
+        }
+        v.sel = i;
+        v.scroll = diff::reveal(v.scroll, i, row_h, list_h);
+        v.notice = None;
+        self.window.request_redraw();
+        let Some(url) = self.prs_rows().get(i).map(|r| r.url.clone()) else { return };
+        let v = self.prs.as_ref().expect("checked above");
+        if v.details.contains_key(&url) || v.loading_detail.as_ref() == Some(&url) {
+            return;
+        }
+        // Holding j/k must not start one process per row: fetch once the selection rests.
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("pr-detail-due".into()).spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = proxy.send_event(UserEvent::PrDetailDue(url));
+        });
+    }
+
+    /// Fetch a row's details if it is still the selected one.
+    fn prs_fetch_detail(&mut self, url: String) {
+        let Some(row) = self.prs.as_ref().and_then(|v| self.prs_rows().get(v.sel)).filter(|r| r.url == url).cloned() else { return };
+        let Some(v) = self.prs.as_mut() else { return };
+        if v.details.contains_key(&url) || v.loading_detail.as_ref() == Some(&url) {
+            return;
+        }
+        v.loading_detail = Some(url.clone());
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("pr-detail".into()).spawn(move || {
+            let detail = prs::detail(&row);
+            let _ = proxy.send_event(UserEvent::PrDetail(url, detail));
+        });
+    }
+
+    /// Dashboard areas: the table and the preview.
+    fn prs_geom(&self) -> (Rect, Rect) {
+        let s = self.scale();
+        let r = self.content_rect();
+        let top = r.y + DIFF_HEAD_H * s + s;
+        let h = r.y + r.h - top;
+        if r.w / s >= PRS_WIDE {
+            let tw = (r.w * 0.56).floor();
+            (Rect { x: r.x, y: top, w: tw, h }, Rect { x: r.x + tw + s, y: top, w: r.w - tw - s, h })
+        } else {
+            let th = (h * 0.5).floor();
+            (Rect { x: r.x, y: top, w: r.w, h: th }, Rect { x: r.x, y: top + th + s, w: r.w, h: h - th - s })
+        }
+    }
+
+    /// Messages shown above the rows: loading, provider errors, not in a repo, empty.
+    fn prs_messages(&self) -> Vec<(String, Rgb)> {
+        let Some(v) = self.prs.as_ref() else { return vec![] };
+        let Some(d) = v.data.as_ref() else {
+            return vec![("Cargando…".into(), theme::MUTED)];
+        };
+        let name = |p: context::Provider| if p == context::Provider::GitHub { "GitHub" } else { "GitLab" };
+        let mut out = vec![];
+        if v.section == prs::Section::Repo && d.repo.is_none() {
+            out.push(("Fuera de un repo con GitHub/GitLab".to_string(), theme::MUTED));
+        }
+        for (p, e) in &d.errors {
+            if v.section != prs::Section::Repo || d.repo.as_ref().is_some_and(|(rp, _)| rp == p) {
+                out.push((format!("{}: {e}", name(*p)), WARM));
+            }
+        }
+        if out.is_empty() && d.rows[v.section.index()].is_empty() {
+            out.push(("Sin PR/MR abiertos".into(), theme::MUTED));
+        }
+        out
+    }
+
+    /// Where the rows go: the table under its messages, above the notice line.
+    fn prs_list(&self) -> Rect {
+        let s = self.scale();
+        let table = self.prs_geom().0;
+        let top = table.y + 8.0 * s + self.prs_messages().len() as f32 * 22.0 * s;
+        Rect { x: table.x, y: top, w: table.w, h: (table.y + table.h - 30.0 * s - top).max(0.0) }
+    }
+
+    /// Scroll the table (whole rows) or the preview by `dy` pixels.
+    fn prs_scroll(&mut self, dy: f32, preview: bool) {
+        let s = self.scale();
+        let n = self.prs_rows().len();
+        let (list_h, preview_h) = (self.prs_list().h, self.prs_geom().1.h - 32.0 * s);
+        let Some(v) = self.prs.as_mut() else { return };
+        if preview {
+            let rows = v.wrapped.as_ref().map_or(0, |(.., l)| l.len());
+            v.preview_scroll = diff::clamp(v.preview_scroll + dy, rows, DOC_LINE_H * s, preview_h);
+        } else {
+            let row_h = PRS_ROW_H * s;
+            let to = diff::clamp(v.scroll + dy, n, row_h, list_h);
+            v.scroll = (to / row_h).round() * row_h;
+        }
+        self.window.request_redraw();
+    }
+
+    /// Keys while the dashboard is open (no Cmd).
+    fn prs_key(&mut self, key: &Key) {
+        let sel = self.prs.as_ref().map_or(0, |v| v.sel);
+        let page = (self.prs_geom().1.h * 0.8).max(DOC_LINE_H * self.scale());
+        let row = self.prs_rows().get(sel).cloned();
+        match key {
+            Key::Named(NamedKey::Escape) => self.toggle_prs(),
+            Key::Named(NamedKey::ArrowDown) => self.prs_select(sel + 1),
+            Key::Named(NamedKey::ArrowUp) => self.prs_select(sel.saturating_sub(1)),
+            Key::Named(NamedKey::Tab) => {
+                let i = self.prs.as_ref().map_or(0, |v| v.section.index());
+                let next = if self.mods.shift_key() { (i + 2) % 3 } else { (i + 1) % 3 };
+                self.prs_section(prs::Section::ALL[next]);
+            }
+            Key::Named(NamedKey::Space) => self.prs_scroll(if self.mods.shift_key() { -page } else { page }, true),
+            Key::Named(NamedKey::PageDown) => self.prs_scroll(page, true),
+            Key::Named(NamedKey::PageUp) => self.prs_scroll(-page, true),
+            Key::Named(NamedKey::Enter) => {
+                if let Some(r) = row {
+                    links::open(&r.url);
+                }
+            }
+            Key::Character(c) => match c.as_str() {
+                "j" => self.prs_select(sel + 1),
+                "k" => self.prs_select(sel.saturating_sub(1)),
+                "r" => self.load_prs(),
+                "o" => {
+                    if let Some(r) = row {
+                        links::open(&r.url);
+                    }
+                }
+                "y" => {
+                    if let Some(r) = row {
+                        let ok = self.clipboard.as_mut().is_some_and(|cb| cb.set_text(r.url.clone()).is_ok());
+                        self.prs_notice(if ok { format!("URL copiada: {}", r.url) } else { "No se pudo copiar la URL".into() }, !ok);
+                    }
+                }
+                "c" => {
+                    if let Some(r) = row {
+                        self.prs_checkout(&r);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn prs_notice(&mut self, text: String, error: bool) {
+        if let Some(v) = self.prs.as_mut() {
+            v.notice = Some((text, error));
+        }
+        self.window.request_redraw();
+    }
+
+    /// "c": the row's branch in a worktree of a clone open in some pane, off the UI thread.
+    fn prs_checkout(&mut self, row: &prs::Row) {
+        if row.fork {
+            self.prs_notice("Este PR viene de un fork: su rama no está en origin".into(), true);
+            return;
+        }
+        let clone = self.prs.as_ref().and_then(|v| v.data.as_ref()?.clone_of(row)).map(std::path::Path::to_path_buf);
+        let Some(repo) = clone else {
+            self.prs_notice(format!("Abre un panel en {} para hacer checkout", row.repo), true);
+            return;
+        };
+        self.prs_notice(format!("Creando worktree de {}…", row.branch), false);
+        let (branch, proxy) = (row.branch.clone(), self.proxy.clone());
+        let _ = std::thread::Builder::new().name("pr-checkout".into()).spawn(move || {
+            let result = worktree::ensure_remote(&repo, &branch);
+            let _ = proxy.send_event(UserEvent::PrCheckout(branch, result));
+        });
+    }
+
+    /// The PR dashboard, drawn instead of the pane cards.
+    fn prs_chrome(&mut self, out: &mut Vec<Chrome>) {
+        let s = self.scale();
+        let r = self.content_rect();
+        out.push(Chrome::Round { rect: r, radius: 12.0 * s, color: theme::BACKGROUND });
+        let (table, preview) = self.prs_geom();
+        let list = self.prs_list();
+        let messages = self.prs_messages();
+        let rows: Vec<prs::Row> = self.prs_rows().to_vec();
+        // Taken out while drawing so `self` stays free for measuring text.
+        let Some(mut v) = self.prs.take() else { return };
+        let esc = self.esc_button(out, r, UiHit::ClosePrs);
+
+        // Header: section tabs with counts, then the refresh state.
+        let head_px = 13.0 * s;
+        let hy = r.y + (DIFF_HEAD_H * s - head_px * 1.3) / 2.0;
+        let mut x = r.x + 16.0 * s;
+        for (i, sec) in prs::Section::ALL.into_iter().enumerate() {
+            let text = match &v.data {
+                Some(d) => format!("{} {}", sec.title(), d.rows[i].len()),
+                None => sec.title().to_string(),
+            };
+            let on = v.section == sec;
+            let w = self.fonts.run(&text, Face::Sans, head_px, on).width;
+            out.push(label(x, hy, text, Face::Sans, head_px, on, if on { theme::FOREGROUND } else { theme::MUTED }, w + s));
+            if on {
+                out.push(Chrome::Round { rect: Rect { x, y: r.y + DIFF_HEAD_H * s - 3.0 * s, w, h: 2.0 * s }, radius: s, color: theme::ACCENT });
+            }
+            self.ui_hits.push((Rect { x: x - 6.0 * s, y: r.y, w: w + 12.0 * s, h: DIFF_HEAD_H * s }, UiHit::PrsTab(i)));
+            x += w + 22.0 * s;
+        }
+        let state = match (v.loading, v.fetched) {
+            (true, _) => "Actualizando…".to_string(),
+            (false, Some(at)) => format!("{} · r actualiza", prs::ago(1_000_000 - at.elapsed().as_secs() as i64, 1_000_000).replace("ahora", "recién")),
+            _ => String::new(),
+        };
+        let sw = self.fonts.run(&state, Face::Sans, 11.5 * s, false).width;
+        if esc.x - 14.0 * s - sw > x {
+            out.push(label(esc.x - 14.0 * s - sw, hy + s, state, Face::Sans, 11.5 * s, false, theme::MUTED, sw + s));
+        }
+        out.push(Chrome::Rect { rect: Rect { x: r.x, y: r.y + DIFF_HEAD_H * s, w: r.w, h: s }, color: HAIRLINE });
+        if preview.x > table.x {
+            out.push(Chrome::Rect { rect: Rect { x: preview.x - s, y: table.y, w: s, h: table.h }, color: HAIRLINE });
+        } else {
+            out.push(Chrome::Rect { rect: Rect { x: table.x, y: preview.y - s, w: table.w, h: s }, color: HAIRLINE });
+        }
+
+        // Messages, then the rows.
+        let mut y = table.y + 8.0 * s;
+        for (text, color) in messages {
+            out.push(label(table.x + 16.0 * s, y, text, Face::Sans, 12.5 * s, false, color, table.w - 32.0 * s));
+            y += 22.0 * s;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let row_h = PRS_ROW_H * s;
+        v.scroll = diff::clamp(v.scroll, rows.len(), row_h, list.h);
+        for i in diff::visible(v.scroll, rows.len(), row_h, list.h) {
+            let ry = list.y + i as f32 * row_h - v.scroll;
+            if ry < list.y - 0.5 || ry + row_h > list.y + list.h + 0.5 {
+                continue;
+            }
+            let row = &rows[i];
+            let rect = Rect { x: table.x + 8.0 * s, y: ry, w: table.w - 16.0 * s, h: row_h - 4.0 * s };
+            if i == v.sel {
+                out.push(Chrome::Round { rect, radius: 8.0 * s, color: SELECTED });
+            }
+            let (left, right) = (rect.x + 10.0 * s, rect.x + rect.w - 10.0 * s);
+            // Line 1: provider, repo, number and author; the update time on the right.
+            let l1 = ry + 6.0 * s;
+            let mark = if row.provider == context::Provider::GitHub { "GH" } else { "GL" };
+            out.push(label(left, l1 + s, mark.into(), Face::Mono, 10.5 * s, true, theme::MUTED, 24.0 * s));
+            let when = prs::ago(row.updated, now);
+            let ww = self.fonts.run(&when, Face::Sans, 11.5 * s, false).width;
+            out.push(label(right - ww, l1, when, Face::Sans, 11.5 * s, false, theme::MUTED, ww + s));
+            let meta = format!("{} {} · {}", row.repo, row.number, row.author);
+            out.push(label(left + 26.0 * s, l1, meta, Face::Sans, 11.5 * s, false, theme::MUTED, right - ww - left - 40.0 * s));
+            // Line 2: CI, title; state and line counts on the right.
+            let l2 = ry + 24.0 * s;
+            let (ci, ci_color) = match row.ci {
+                Some(context::Ci::Passed) => ("✓", SUCCESS),
+                Some(context::Ci::Failed) => ("✗", WARM),
+                Some(context::Ci::Running) => ("●", theme::ACCENT),
+                None => ("", theme::MUTED),
+            };
+            out.push(label(left, l2, ci.into(), Face::Sans, 12.5 * s, true, ci_color, 20.0 * s));
+            let state_color = match row.state {
+                context::PrState::Approved => SUCCESS,
+                context::PrState::ChangesRequested => WARM,
+                context::PrState::Draft => theme::MUTED,
+                _ => theme::ACCENT,
+            };
+            let counts = [(format!("+{}", row.added), SUCCESS), (format!("−{}", row.removed), ERROR)];
+            let mut rx = right;
+            for (t, c) in counts.into_iter().rev() {
+                let w = self.fonts.run(&t, Face::Mono, 11.0 * s, false).width;
+                rx -= w;
+                out.push(label(rx, l2 + s, t, Face::Mono, 11.0 * s, false, c, w + s));
+                rx -= 8.0 * s;
+            }
+            let st = row.state.label();
+            let stw = self.fonts.run(st, Face::Sans, 11.5 * s, false).width;
+            rx -= stw;
+            out.push(label(rx, l2, st.into(), Face::Sans, 11.5 * s, false, state_color, stw + s));
+            out.push(label(left + 18.0 * s, l2, row.title.clone(), Face::Sans, 12.5 * s, i == v.sel, theme::FOREGROUND, rx - left - 32.0 * s));
+            self.ui_hits.push((rect, UiHit::PrsRow(i)));
+        }
+
+        // Notice line under the table, then the key hints.
+        let ny = table.y + table.h - 24.0 * s;
+        let (text, color) = match &v.notice {
+            Some((t, true)) => (t.clone(), WARM),
+            Some((t, false)) => (t.clone(), theme::ACCENT),
+            None => ("↑↓ elegir · ⏎ abrir · y copiar URL · c checkout · ⇥ sección".into(), theme::MUTED),
+        };
+        out.push(label(table.x + 16.0 * s, ny, text, Face::Sans, 11.5 * s, false, color, table.w - 32.0 * s));
+
+        // Preview of the selected row.
+        if let Some(row) = rows.get(v.sel) {
+            let (px, line_h) = (DOC_PX * s, DOC_LINE_H * s);
+            let body = Rect { x: preview.x + 20.0 * s, y: preview.y + 16.0 * s, w: preview.w - 40.0 * s, h: preview.h - 32.0 * s };
+            let detail = v.details.get(&row.url);
+            let key = format!("{}|{}", row.url, detail.is_some());
+            if v.wrapped.as_ref().is_none_or(|(k, w, _)| *k != key || *w != body.w) {
+                let md = prs::preview_md(row, detail, now);
+                v.wrapped = Some((key, body.w, self.wrap_md(&md, px, body.w)));
+            }
+            let (key, w, lines) = v.wrapped.take().expect("just set");
+            v.preview_scroll = diff::clamp(v.preview_scroll, lines.len(), line_h, body.h);
+            let range = diff::visible(v.preview_scroll, lines.len(), line_h, body.h);
+            self.draw_md(out, &lines[range], body.x, body.y, px, line_h, body.w);
+            v.wrapped = Some((key, w, lines));
+        }
+        self.prs = Some(v);
+    }
+
+    /// The selected file of the diff viewer.
+    fn diff_file(&self) -> Option<&diff::File> {
+        let v = self.diff.as_ref()?;
+        v.data.as_ref()?.files.get(v.file)
+    }
+
+    /// Click on diff row `i`: select it, or extend the selection with Shift.
+    fn diff_click_line(&mut self, i: usize) {
+        let shift = self.mods.shift_key();
+        let Some(v) = self.diff.as_mut() else { return };
+        v.sel = match v.sel {
+            Some((anchor, _)) if shift => Some((anchor, i)),
+            _ => Some((i, i)),
+        };
+        v.notice = None;
+        self.window.request_redraw();
+    }
+
+    /// The selected lines of the current file (hunk headers left out).
+    fn diff_selected(&self) -> Vec<diff::Line> {
+        let (Some(v), Some(f)) = (self.diff.as_ref(), self.diff_file()) else { return vec![] };
+        let Some((a, b)) = v.sel else { return vec![] };
+        let (a, b) = (a.min(b), a.max(b));
+        f.lines.iter().skip(a).take(b - a + 1).filter(|l| matches!(l.kind, diff::Kind::Add | diff::Kind::Del | diff::Kind::Ctx)).cloned().collect()
+    }
+
+    fn diff_notice(&mut self, text: &str, error: bool) {
+        if let Some(v) = self.diff.as_mut() {
+            v.notice = Some((text.to_string(), error));
+        }
+        self.window.request_redraw();
+    }
+
+    /// "c": a comment field for the selection.
+    fn diff_comment(&mut self) {
+        if self.diff_selected().is_empty() {
+            self.diff_notice("Elige una línea con un clic (Shift+clic para un rango)", true);
+            return;
+        }
+        if let Some(v) = self.diff.as_mut() {
+            v.field = Some(String::new());
+            v.notice = None;
+        }
+        self.window.request_redraw();
+    }
+
+    fn diff_save_comment(&mut self) {
+        let lines = self.diff_selected();
+        let path = self.diff_file().map(|f| f.path.clone());
+        let Some(v) = self.diff.as_mut() else { return };
+        let text = v.field.take().unwrap_or_default();
+        if text.trim().is_empty() || lines.is_empty() {
+            return;
+        }
+        let Some(path) = path else { return };
+        v.sel = None;
+        let repo = v.repo.clone();
+        self.comments.entry(repo).or_default().push(review::Comment { path, lines, text: text.trim().to_string() });
+        self.window.request_redraw();
+    }
+
+    fn diff_undo_comment(&mut self) {
+        let Some(repo) = self.diff.as_ref().map(|v| v.repo.clone()) else { return };
+        if let Some(list) = self.comments.get_mut(&repo) {
+            list.pop();
+            if list.is_empty() {
+                self.comments.remove(&repo);
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    /// "s": every comment as one prompt to the pane the viewer came from.
+    fn diff_send(&mut self) {
+        let Some((repo, pane)) = self.diff.as_ref().map(|v| (v.repo.clone(), v.pane)) else { return };
+        let Some(comments) = self.comments.get(&repo).filter(|c| !c.is_empty()) else {
+            self.diff_notice("No hay comentarios para enviar", true);
+            return;
+        };
+        if self.panes.get(&pane).is_none_or(|p| p.claude.is_none()) {
+            self.diff_notice("Ese panel no tiene una sesión de Claude", true);
+            return;
+        }
+        let prompt = review::prompt(comments);
+        let bracketed = self.panes[&pane].session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        self.send_paste(pane, &prompt, bracketed);
+        self.panes[&pane].session.write(b"\r".to_vec());
+        self.comments.remove(&repo);
+        self.diff = None;
+        self.jump_to(pane);
+        self.window.request_redraw();
+    }
+
+    /// "v": the selected file's working-tree version, at the selected or top line.
+    fn diff_view_file(&mut self) {
+        let s = self.scale();
+        let Some(v) = self.diff.as_ref() else { return };
+        let Some(f) = self.diff_file() else { return };
+        if f.status == diff::Status::Deleted {
+            self.diff_notice("El archivo fue eliminado", true);
+            return;
+        }
+        let top = (v.scroll / (DIFF_ROW_H * s)) as usize;
+        let row = v.sel.map_or(top, |(a, b)| a.min(b));
+        let line = f.lines.iter().skip(row).find_map(|l| l.new);
+        let path = v.repo.join(&f.path);
+        self.diff = None;
+        self.open_file(path, line);
     }
 
     /// The "esc" button at the right of an overlay's header; returns its rect.
@@ -1293,8 +1945,46 @@ impl State {
             Ok(m) if m.len() > 1 << 20 => "Archivo demasiado grande para mostrarlo aquí.".into(),
             _ => std::fs::read_to_string(&path).unwrap_or_else(|e| format!("No se pudo leer el archivo: {e}")),
         };
-        self.doc = Some(DocView { path, text, scroll: 0.0, wrapped: None });
+        self.open_text(path.to_string_lossy().into_owned(), text);
+    }
+
+    /// Show Markdown text instead of the pane cards.
+    fn open_text(&mut self, title: String, text: String) {
+        self.doc = Some(DocView { title, text, scroll: 0.0, wrapped: None, code: None });
         self.window.request_redraw();
+    }
+
+    /// Show a text file read-only, at `line` (1-based) when given.
+    fn open_file(&mut self, path: PathBuf, line: Option<u32>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut view = CodeView { lines: vec![], lang: code::lang(&name), target: None, notice: None };
+        match std::fs::metadata(&path) {
+            Ok(m) if m.len() > 1 << 20 => view.notice = Some("Archivo demasiado grande".into()),
+            Ok(_) => match std::fs::read(&path) {
+                Ok(bytes) if bytes[..bytes.len().min(8192)].contains(&0) => view.notice = Some("Archivo binario".into()),
+                Ok(bytes) => view.lines = String::from_utf8_lossy(&bytes).lines().map(|l| l.replace('\t', "    ")).collect(),
+                Err(e) => view.notice = Some(format!("No se pudo leer el archivo: {e}")),
+            },
+            Err(e) => view.notice = Some(format!("No se pudo leer el archivo: {e}")),
+        }
+        view.target = line.map(|l| (l.max(1) - 1) as usize).filter(|&l| l < view.lines.len());
+        // The asked line a third of the way down.
+        let row_h = DIFF_ROW_H * self.scale();
+        let body_h = self.doc_body().h;
+        let scroll = view.target.map_or(0.0, |t| diff::clamp((t as f32 - (body_h / row_h / 3.0).floor()) * row_h, view.lines.len(), row_h, body_h));
+        let title = path.to_string_lossy().into_owned();
+        self.doc = Some(DocView { title, text: String::new(), scroll, wrapped: None, code: Some(view) });
+        self.window.request_redraw();
+    }
+
+    /// Row height and row count of what the viewer shows.
+    fn doc_rows(&self) -> (f32, usize) {
+        let s = self.scale();
+        match self.doc.as_ref() {
+            Some(DocView { code: Some(c), .. }) => (DIFF_ROW_H * s, c.lines.len()),
+            Some(v) => (DOC_LINE_H * s, v.wrapped.as_ref().map_or(0, |(_, l)| l.len())),
+            None => (DOC_LINE_H * s, 0),
+        }
     }
 
     fn close_doc(&mut self) {
@@ -1311,16 +2001,15 @@ impl State {
     }
 
     fn doc_scroll(&mut self, dy: f32) {
-        let (row_h, body_h) = (DOC_LINE_H * self.scale(), self.doc_body().h);
+        let ((row_h, rows), body_h) = (self.doc_rows(), self.doc_body().h);
         let Some(v) = self.doc.as_mut() else { return };
-        let rows = v.wrapped.as_ref().map_or(0, |(_, l)| l.len());
         v.scroll = diff::clamp(v.scroll + dy, rows, row_h, body_h);
         self.window.request_redraw();
     }
 
     /// Keys while the document is open (no Cmd).
     fn doc_key(&mut self, key: &Key) {
-        let row = DOC_LINE_H * self.scale();
+        let row = self.doc_rows().0;
         let page = (self.doc_body().h / row).floor().max(1.0) * row;
         match key {
             Key::Named(NamedKey::Escape) => self.close_doc(),
@@ -1347,9 +2036,14 @@ impl State {
         let Some(mut v) = self.doc.take() else { return };
         let esc = self.esc_button(out, r, UiHit::CloseDoc);
         let hy = r.y + (DIFF_HEAD_H * s - 13.0 * s * 1.3) / 2.0;
-        out.push(label(r.x + 16.0 * s, hy, v.path.to_string_lossy().into_owned(), Face::Sans, 13.0 * s, true, theme::FOREGROUND, esc.x - r.x - 30.0 * s));
+        out.push(label(r.x + 16.0 * s, hy, v.title.clone(), Face::Sans, 13.0 * s, true, theme::FOREGROUND, esc.x - r.x - 30.0 * s));
         out.push(Chrome::Rect { rect: Rect { x: r.x, y: r.y + DIFF_HEAD_H * s, w: r.w, h: s }, color: HAIRLINE });
 
+        if let Some(c) = v.code.as_ref() {
+            self.code_rows(out, c, v.scroll, body);
+            self.doc = Some(v);
+            return;
+        }
         let (px, line_h) = (DOC_PX * s, DOC_LINE_H * s);
         if v.wrapped.as_ref().is_none_or(|(w, _)| *w != body.w) {
             v.wrapped = Some((body.w, self.wrap_md(&v.text, px, body.w)));
@@ -1359,6 +2053,48 @@ impl State {
         self.draw_md(out, &lines[range], body.x, body.y, px, line_h, body.w);
         v.wrapped = Some((body.w, lines));
         self.doc = Some(v);
+    }
+
+    /// A file's visible lines: gutter, highlighted text, the asked line on a band.
+    fn code_rows(&mut self, out: &mut Vec<Chrome>, c: &CodeView, scroll: f32, body: Rect) {
+        let s = self.scale();
+        if let Some(n) = &c.notice {
+            out.push(label(body.x, body.y + 4.0 * s, n.clone(), Face::Sans, 12.5 * s, false, theme::MUTED, body.w));
+            return;
+        }
+        let (px, rh) = (12.0 * s, DIFF_ROW_H * s);
+        let cw = self.fonts.run("0", Face::Mono, px, false).width.max(1.0);
+        let digits = c.lines.len().to_string().len().max(3);
+        let text_x = body.x + (digits + 2) as f32 * cw;
+        let max_chars = ((body.x + body.w - text_x) / cw) as usize;
+        let ty = (rh - px * 1.3) / 2.0;
+        let range = diff::visible(scroll, c.lines.len(), rh, body.h);
+        let first = range.start;
+        for i in range {
+            let y = body.y + (i - first) as f32 * rh;
+            if c.target == Some(i) {
+                out.push(Chrome::Rect { rect: Rect { x: body.x - 8.0 * s, y, w: body.w + 16.0 * s, h: rh }, color: mix(theme::ACCENT, theme::BACKGROUND, 0.14) });
+            }
+            out.push(label(body.x, y + ty, format!("{:>digits$}", i + 1), Face::Mono, px, false, theme::MUTED, digits as f32 * cw + s));
+            let line = &c.lines[i];
+            let mut col = 0;
+            for (kind, r) in code::spans(line, c.lang) {
+                if col >= max_chars {
+                    break;
+                }
+                let text = &line[r];
+                let n = text.chars().count();
+                let color = match kind {
+                    code::Kind::Code => theme::FOREGROUND,
+                    code::Kind::Str => SUCCESS,
+                    code::Kind::Comment => theme::MUTED,
+                };
+                // The last visible span is cut with "…" at the right edge.
+                let room = (max_chars - col) as f32 * cw;
+                out.push(label(text_x + col as f32 * cw, y + ty, text.to_string(), Face::Mono, px, false, color, room));
+                col += n;
+            }
+        }
     }
 
     /// Wrapped Markdown lines from (x, y) down; web links get an underline and a hit-box.
@@ -1507,6 +2243,8 @@ impl State {
         let max_chars = (text_w / cw) as usize + 1;
         let ty = (rh - px * 1.3) / 2.0;
         let rows = diff::rows(f);
+        let comments = self.comments.get(&v.repo).cloned().unwrap_or_default();
+        let sel = v.sel.map(|(a, b)| a.min(b)..=a.max(b));
         let range = diff::visible(v.scroll, rows, rh, body.h);
         let first = range.start;
         for i in range {
@@ -1546,12 +2284,47 @@ impl State {
                 out.push(Chrome::Rect { rect: Rect { w: gutter_end - body.x, ..full }, color: mix(c, theme::BACKGROUND, 0.2) });
                 out.push(label(sign_x, y + ty, sign.into(), Face::Mono, px, false, c, 2.0 * cw));
             }
+            if sel.as_ref().is_some_and(|r| r.contains(&i)) {
+                out.push(Chrome::Rect { rect: full, color: mix(theme::ACCENT, theme::BACKGROUND, 0.22) });
+            }
+            if comments.iter().any(|c| c.covers(&f.path, l)) {
+                out.push(label(body.x + 1.0 * s, y + ty, "●".into(), Face::Sans, 8.0 * s, false, theme::ACCENT, 8.0 * s));
+            }
+            self.ui_hits.push((full, UiHit::DiffLine(i)));
             out.push(label(old_x, y + ty, num(l.old), Face::Mono, px, false, theme::MUTED, digits as f32 * cw + s));
             out.push(label(new_x, y + ty, num(l.new), Face::Mono, px, false, theme::MUTED, digits as f32 * cw + s));
             let text: String = l.text.replace('\t', "    ").chars().take(max_chars).collect();
             if !text.trim().is_empty() {
                 out.push(label(text_x, y + ty, text, Face::Mono, px, false, if tint.is_some() { theme::FOREGROUND } else { BODY }, text_w));
             }
+        }
+
+        // Footer: the comment field, else the last notice, else the comments, else hints.
+        let foot = Rect { x: body.x, y: body.y + body.h + 4.0 * s, w: body.w, h: DIFF_FOOT_H * s };
+        out.push(Chrome::Rect { rect: Rect { h: s, ..foot }, color: HAIRLINE });
+        let fy = foot.y + (foot.h - 12.0 * s * 1.3) / 2.0;
+        let fx = foot.x + 16.0 * s;
+        if let Some(field) = &v.field {
+            // `v` is out of `self.diff` while drawing: count from the selection itself.
+            let n = sel.clone().map_or(0, |r| f.lines.iter().skip(*r.start()).take(r.end() - r.start() + 1).filter(|l| matches!(l.kind, diff::Kind::Add | diff::Kind::Del | diff::Kind::Ctx)).count());
+            let prompt = format!("Comentario ({n} {}): ", if n == 1 { "línea" } else { "líneas" });
+            let pw = self.fonts.run(&prompt, Face::Sans, 12.0 * s, true).width;
+            out.push(label(fx, fy, prompt, Face::Sans, 12.0 * s, true, theme::ACCENT, pw + s));
+            let text = format!("{field}{}", self.preedit);
+            let tw = self.fonts.run(&text, Face::Sans, 12.0 * s, false).width.min(foot.w - pw - 60.0 * s);
+            out.push(label(fx + pw, fy, text, Face::Sans, 12.0 * s, false, theme::FOREGROUND, foot.w - pw - 60.0 * s));
+            out.push(Chrome::Rect { rect: Rect { x: fx + pw + tw + s, y: fy, w: 2.0 * s, h: 12.0 * s * 1.3 }, color: theme::ACCENT });
+        } else {
+            let (text, color) = match (&v.notice, comments.last()) {
+                (Some((t, true)), _) => (t.clone(), WARM),
+                (Some((t, false)), _) => (t.clone(), theme::ACCENT),
+                (None, Some(last)) => {
+                    let n = comments.len();
+                    (format!("{n} {} · {} · s enviar a Claude · u deshacer", if n == 1 { "comentario" } else { "comentarios" }, last.text), theme::FOREGROUND)
+                }
+                (None, None) => ("clic elige línea (Shift+clic rango) · c comentar · v ver archivo".into(), theme::MUTED),
+            };
+            out.push(label(fx, fy, text, Face::Sans, 12.0 * s, false, color, foot.w - 32.0 * s));
         }
         self.diff = Some(v);
     }
@@ -1635,8 +2408,8 @@ impl State {
         });
     }
 
-    /// A new tab in `dir` named `name` that runs `command` once its shell is ready.
-    fn open_tab_running(&mut self, dir: PathBuf, name: String, command: &str) {
+    /// A new tab in `dir` named `name` that runs `command`, if any, once its shell is ready.
+    fn open_tab_running(&mut self, dir: PathBuf, name: String, command: Option<&str>) {
         let id = self.take_id();
         self.tabs.open(id);
         if !self.spawn_pane(id, false, Some(dir)) {
@@ -1645,7 +2418,9 @@ impl State {
             return;
         }
         self.tabs.active_mut().name = Some(name);
-        self.startup.push((id, format!("{command}\r"), Instant::now() + Duration::from_secs(5)));
+        if let Some(command) = command {
+            self.startup.push((id, format!("{command}\r"), Instant::now() + Duration::from_secs(5)));
+        }
         self.relayout();
         self.after_tab_change();
     }
@@ -1776,6 +2551,8 @@ impl State {
             self.diff_chrome(&mut out);
         } else if self.doc.is_some() {
             self.doc_chrome(&mut out);
+        } else if self.prs.is_some() {
+            self.prs_chrome(&mut out);
         } else {
             self.panes_chrome(&mut out);
         }
@@ -1948,8 +2725,8 @@ impl State {
         let cmd_pane = (self.mods.super_key() && !self.overlay() && !self.usage_open).then(|| self.pane_at(x, y)).flatten();
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
         let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
-        let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some());
-        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_)) && r.contains(x, y));
+        let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some());
+        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
             self.pointer = over_link;
@@ -2023,7 +2800,18 @@ impl State {
     /// from the line), resolved against `~` or the shell's working directory.
     fn file_at(&self, id: PaneId, find: fn(&str, usize) -> Option<String>) -> Option<PathBuf> {
         let (text, col) = self.line_at(id)?;
-        let raw = find(&text, col)?;
+        self.resolve_file(id, find(&text, col)?)
+    }
+
+    /// Any existing file named under the mouse, with the `:line` that followed it.
+    fn any_file_at(&self, id: PaneId) -> Option<(PathBuf, Option<u32>)> {
+        let (text, col) = self.line_at(id)?;
+        let (raw, line) = links::any_path_at(&text, col)?;
+        Some((self.resolve_file(id, raw)?, line))
+    }
+
+    /// `raw` as typed in pane `id` (relative, `~/` or absolute), if it is a regular file.
+    fn resolve_file(&self, id: PaneId, raw: String) -> Option<PathBuf> {
         let path = match raw.strip_prefix("~/") {
             Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
             None => PathBuf::from(raw),
@@ -2285,6 +3073,7 @@ impl State {
             }
             "u" => self.toggle_usage(),
             "g" => self.toggle_diff(),
+            "e" => self.toggle_prs(),
             "=" | "+" => self.set_font_size(self.font_points + 1.0),
             "-" => self.set_font_size(self.font_points - 1.0),
             "0" => self.set_font_size(self.config.font.size),
@@ -2457,6 +3246,7 @@ impl ApplicationHandler<UserEvent> for App {
             renaming: None,
             preedit: String::new(),
             last_tab_click: None,
+            last_title_click: None,
             dragging_tab: None,
             tab_x: HashMap::new(),
             animating: false,
@@ -2476,6 +3266,10 @@ impl ApplicationHandler<UserEvent> for App {
             footer_hover: false,
             ui_hits: vec![],
             links: vec![],
+            panel_text: None,
+            prs: None,
+            comments: HashMap::new(),
+            prs_cache: None,
             pointer: false,
             preview: None,
             meta_alt: false,
@@ -2518,7 +3312,7 @@ impl ApplicationHandler<UserEvent> for App {
                         if mine {
                             st.switcher = None;
                         }
-                        st.open_tab_running(dir, change, "claude");
+                        st.open_tab_running(dir, change, Some("claude"));
                     }
                     Err(e) => {
                         if let Some(sw) = st.switcher.as_mut().filter(|_| mine) {
@@ -2549,6 +3343,53 @@ impl ApplicationHandler<UserEvent> for App {
                 st.diff_loaded(repo, d);
                 return;
             }
+            UserEvent::Prs(dir, dash) => {
+                st.prs_loaded(dir, *dash);
+                return;
+            }
+            UserEvent::PrDetailDue(url) => {
+                st.prs_fetch_detail(url);
+                return;
+            }
+            UserEvent::PrDetail(url, detail) => {
+                if let Some(v) = st.prs.as_mut() {
+                    if v.loading_detail.as_ref() == Some(&url) {
+                        v.loading_detail = None;
+                    }
+                    v.details.insert(url, detail);
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            UserEvent::NotifyDue(id, since) => {
+                // Still in the same waiting/done state, and nobody is looking at Cardumen.
+                let Some(pane) = st.panes.get(&id) else { return };
+                let Some(state) = pane.claude.filter(|c| c.since == since) else { return };
+                let Some(url) = st.config.notify.url.clone() else { return };
+                if st.window_focused {
+                    return;
+                }
+                let waiting = state.claude == status::Claude::Waiting;
+                let tab = st.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| st.tab_title(i)).unwrap_or_else(|| st.pane_label(id));
+                let (title, body) = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None });
+                notify::send(url, title, body, waiting);
+                return;
+            }
+            UserEvent::PrCheckout(branch, result) => {
+                match result {
+                    Ok(dir) => {
+                        st.prs = None;
+                        st.open_tab_running(dir, branch, None);
+                    }
+                    Err(e) => {
+                        if let Some(v) = st.prs.as_mut() {
+                            v.notice = Some((e, true));
+                        }
+                        st.window.request_redraw();
+                    }
+                }
+                return;
+            }
             UserEvent::Context(update) => {
                 match update {
                     context::Update::Context(id, ctx) => {
@@ -2560,6 +3401,8 @@ impl ApplicationHandler<UserEvent> for App {
                         if let Some(p) = st.panes.get_mut(&id) {
                             p.last_message = t.text.or(p.last_message.take());
                             p.model = t.model.or(p.model.take());
+                            p.context_tokens = t.context.or(p.context_tokens);
+                            p.generated = t.generated.or(p.generated);
                         }
                     }
                 }
@@ -2582,7 +3425,21 @@ impl ApplicationHandler<UserEvent> for App {
                 // SessionStart only fills in a missing state: after a compaction mid-turn it stays working.
                 let claude = if hook.start && prev.is_some() { prev } else { claude };
                 if prev != claude {
-                    pane.claude = claude.map(|claude| status::State { claude, since: Instant::now() });
+                    let since = Instant::now();
+                    pane.claude = claude.map(|claude| status::State { claude, since });
+                    let notify = &st.config.notify;
+                    let wanted = match claude {
+                        Some(status::Claude::Waiting) => true,
+                        Some(status::Claude::Done) => notify.done,
+                        _ => false,
+                    };
+                    if wanted && notify.url.is_some() {
+                        let (proxy, after) = (st.proxy.clone(), Duration::from_secs(notify.after));
+                        let _ = std::thread::Builder::new().name("notify-due".into()).spawn(move || {
+                            std::thread::sleep(after);
+                            let _ = proxy.send_event(UserEvent::NotifyDue(id, since));
+                        });
+                    }
                     pane.seen = !matches!(claude, Some(status::Claude::Waiting | status::Claude::Done));
                     if claude == Some(status::Claude::Waiting) && !st.window_focused {
                         st.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
@@ -2691,6 +3548,8 @@ impl ApplicationHandler<UserEvent> for App {
                     let add: String = text.chars().filter(|c| !c.is_control()).collect();
                     buf.insert_str(*c, &add);
                     *c += add.len();
+                } else if let Some(field) = st.diff.as_mut().and_then(|v| v.field.as_mut()) {
+                    field.extend(text.chars().filter(|c| !c.is_control()));
                 } else if let Some(sw) = st.switcher.as_mut() {
                     sw.query.extend(text.chars().filter(|c| !c.is_control()));
                     sw.sel = 0;
@@ -2790,9 +3649,11 @@ impl ApplicationHandler<UserEvent> for App {
                             st.shortcut(&event.logical_key, &plain, event.physical_key, event_loop);
                         }
                     } else if st.diff.is_some() {
-                        st.diff_key(&event.logical_key);
-                    } else {
+                        st.diff_key(&event.logical_key, event.text.as_deref());
+                    } else if st.doc.is_some() {
                         st.doc_key(&event.logical_key);
+                    } else {
+                        st.prs_key(&event.logical_key);
                     }
                     return;
                 }
@@ -2899,6 +3760,10 @@ impl ApplicationHandler<UserEvent> for App {
                             st.diff_select(i);
                             return;
                         }
+                        Some(UiHit::DiffLine(i)) => {
+                            st.diff_click_line(i);
+                            return;
+                        }
                         Some(UiHit::CloseDiff) => {
                             st.toggle_diff();
                             return;
@@ -2921,6 +3786,40 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(UiHit::ClosePane(id)) => {
                             if st.close_pane(id) {
                                 event_loop.exit();
+                            }
+                            return;
+                        }
+                        Some(UiHit::PanelTitle) => {
+                            let now = Instant::now();
+                            let double = st.last_title_click.is_some_and(|t| now - t < MULTI_CLICK);
+                            st.last_title_click = Some(now);
+                            if double && st.renaming.is_none() {
+                                st.start_rename(st.tabs.active);
+                            }
+                            return;
+                        }
+                        Some(UiHit::OpenPrs) => {
+                            st.commit_rename();
+                            st.open_prs(prs::Section::Repo);
+                            return;
+                        }
+                        Some(UiHit::PrsTab(i)) => {
+                            st.prs_section(prs::Section::ALL[i]);
+                            return;
+                        }
+                        Some(UiHit::PrsRow(i)) => {
+                            st.prs_select(i);
+                            return;
+                        }
+                        Some(UiHit::ClosePrs) => {
+                            st.toggle_prs();
+                            return;
+                        }
+                        Some(UiHit::ClaudeMessage) => {
+                            st.commit_rename();
+                            if let Some(text) = st.panel_text.clone() {
+                                let title = format!("Claude · {}", st.tab_title(st.tabs.active));
+                                st.open_text(title, text);
                             }
                             return;
                         }
@@ -3012,6 +3911,14 @@ impl ApplicationHandler<UserEvent> for App {
                         st.open_doc(path);
                         return;
                     }
+                    if let Some((path, line)) = st.any_file_at(id) {
+                        if path.extension().is_some_and(|e| e == "md" || e == "markdown") {
+                            st.open_doc(path);
+                        } else {
+                            st.open_file(path, line);
+                        }
+                        return;
+                    }
                 }
                 let code = match button {
                     MouseButton::Left => 0,
@@ -3056,6 +3963,14 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::PixelDelta(p) => -p.y as f32,
                 };
                 st.doc_scroll(dy);
+            }
+            WindowEvent::MouseWheel { delta, .. } if st.diff.is_none() && st.prs.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * DOC_LINE_H * st.scale(),
+                    MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                };
+                let preview = st.prs_geom().1;
+                st.prs_scroll(dy, preview.contains(st.mouse.x as f32, st.mouse.y as f32));
             }
             WindowEvent::MouseWheel { delta, .. } if st.diff.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
                 let dy = match delta {

@@ -52,13 +52,7 @@ pub fn ensure(repo: &Path, change: &str) -> Result<PathBuf, String> {
         return Err(format!("nombre de change no válido: {change}"));
     }
     let dir = path(repo, change);
-    let rel = format!(".claude/worktrees/{change}");
-    if git(repo, &["check-ignore", "-q", &rel]).is_err() {
-        let exclude = repo.join(".git/info/exclude");
-        let old = std::fs::read_to_string(&exclude).unwrap_or_default();
-        let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
-        std::fs::create_dir_all(repo.join(".git/info")).and_then(|_| std::fs::write(&exclude, format!("{old}{sep}/.claude/worktrees/\n"))).map_err(|e| e.to_string())?;
-    }
+    exclude(repo, change)?;
     if !dir.join(".git").exists() {
         let target = dir.to_string_lossy().into_owned();
         let branch_exists = git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{change}")]).is_ok();
@@ -72,6 +66,44 @@ pub fn ensure(repo: &Path, change: &str) -> Result<PathBuf, String> {
     let (src, dst) = (repo.join("openspec/changes").join(change), dir.join("openspec/changes").join(change));
     if src.is_dir() && !dst.exists() {
         copy_dir(&src, &dst).map_err(|e| e.to_string())?;
+    }
+    Ok(dir)
+}
+
+/// Keep `.claude/worktrees/` out of `git status` when the repo does not ignore it.
+fn exclude(repo: &Path, name: &str) -> Result<(), String> {
+    let rel = format!(".claude/worktrees/{name}");
+    if git(repo, &["check-ignore", "-q", &rel]).is_err() {
+        let exclude = repo.join(".git/info/exclude");
+        let old = std::fs::read_to_string(&exclude).unwrap_or_default();
+        let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+        std::fs::create_dir_all(repo.join(".git/info")).and_then(|_| std::fs::write(&exclude, format!("{old}{sep}/.claude/worktrees/\n"))).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A branch name safe to pass to git and to use as a folder path: may contain `/`.
+fn valid_branch(name: &str) -> bool {
+    name.split('/').all(|part| valid_name(part) && !part.ends_with(".lock")) && !name.contains("..")
+}
+
+/// Check out a PR's source branch from `origin` in `<repo>/.claude/worktrees/<branch>`:
+/// reuse the worktree, else fetch the branch and use the local branch if there is one,
+/// else create it tracking `origin/<branch>`.
+pub fn ensure_remote(repo: &Path, branch: &str) -> Result<PathBuf, String> {
+    if !valid_branch(branch) {
+        return Err(format!("nombre de rama no válido: {branch}"));
+    }
+    let dir = path(repo, branch);
+    exclude(repo, branch)?;
+    if !dir.join(".git").exists() {
+        git(repo, &["fetch", "--quiet", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")])?;
+        let target = dir.to_string_lossy().into_owned();
+        if git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+            git(repo, &["worktree", "add", &target, branch])?;
+        } else {
+            git(repo, &["worktree", "add", "--track", "-b", branch, &target, &format!("origin/{branch}")])?;
+        }
     }
     Ok(dir)
 }
@@ -137,5 +169,29 @@ mod tests {
         assert!(ensure(&repo, "otro").is_err());
         assert!(ensure(&repo, "--bad").is_err());
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn checks_out_a_remote_branch() {
+        let base = std::env::temp_dir().join(format!("cardumen-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (origin, repo) = (base.join("origin"), base.join("clone"));
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, "git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init && git branch fix/glab-banner");
+        sh(&base, "git clone -q origin clone");
+
+        let dir = ensure_remote(&repo, "fix/glab-banner").unwrap();
+        assert_eq!(dir, repo.join(".claude/worktrees/fix/glab-banner"));
+        assert_eq!(sh(&dir, "git branch --show-current").trim(), "fix/glab-banner");
+        assert_eq!(sh(&dir, "git rev-parse --abbrev-ref @{upstream}").trim(), "origin/fix/glab-banner");
+        assert!(!sh(&repo, "git status --porcelain").contains(".claude"));
+        // Reused the second time.
+        assert_eq!(ensure_remote(&repo, "fix/glab-banner").unwrap(), dir);
+
+        assert!(ensure_remote(&repo, "no-such-branch").is_err());
+        assert!(ensure_remote(&repo, "../escape").is_err());
+        assert!(ensure_remote(&repo, "a/-x").is_err());
+        assert!(valid_branch("feat/qa-findings.v2"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

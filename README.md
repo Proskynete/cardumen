@@ -57,15 +57,17 @@ Para desarrollo: `cargo run --release`.
 | Cmd+1…8, Cmd+9 | ir a la pestaña 1–8, a la última |
 | Cmd+Shift+[ / ], Ctrl+Tab | pestaña anterior / siguiente |
 | Arrastrar, Cmd+Shift+←/→ | mover la pestaña |
-| Doble clic, Cmd+Shift+R | renombrar la pestaña |
+| Doble clic (pestaña o título del panel), Cmd+Shift+R | renombrar la pestaña |
 | Cmd+J | ir a la sesión que te espera (otra vez: la siguiente) |
 | Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto |
 | Cmd+B | mostrar / ocultar el sidebar de sesiones |
 | Cmd+I | mostrar / ocultar el panel Resumen |
-| Cmd+G | ver el diff completo |
+| Cmd+G | ver el diff completo (clic elige líneas, c comenta, s envía los comentarios a Claude, v ver el archivo) |
+| Cmd+E | PRs/MRs de GitHub y GitLab: míos, por revisar, este repo (⏎ abre, y copia URL, c checkout en worktree) |
 | Cmd+F | buscar en el panel (Enter: anterior, Shift+Enter: siguiente, Esc cierra) |
-| Cmd+clic, Cmd+hover | abrir un link / previsualizar una imagen |
+| Cmd+clic, Cmd+hover | abrir un link / previsualizar una imagen / ver un archivo (también `ruta:línea`) |
 | Cmd+U | panel de uso (Esc cierra) |
+| Clic en la tarjeta de Claude | ver su último mensaje completo |
 | Cmd+C / Cmd+V | copiar / pegar (seleccionar también copia) |
 | Cmd+= / Cmd+- / Cmd+0 | tamaño de fuente |
 | Option+←/→, Cmd+←/→, Cmd+⌫ | palabra, inicio/fin de línea, borrar línea |
@@ -79,11 +81,20 @@ scrollback = 10000
 welcome = true                 # Tiburoncín + info del hardware al abrir
 # user_name = "Eduardo Álvarez" # por defecto, tu nombre en macOS
 meta_option = "none"           # "left" o "right": esa Option = Meta (Option+b/f/d en la shell); la otra sigue escribiendo @, [, ~…
+# context_window = 1000000     # ventana de contexto de tus sesiones; sin esto, 200k (o 1M al pasar de 200k)
 
 [font]
 family = "FiraCode Nerd Font Mono"
 size = 14.0
+
+# Aviso al teléfono cuando una sesión te espera (apagado si no hay url).
+[notify]
+# url = "https://ntfy.sh/un-tema-largo-y-dificil-de-adivinar"
+after = 60                     # segundos esperando antes de avisar (si Cardumen no tiene el foco)
+done = false                   # avisar también cuando una sesión termina
 ```
+
+Para los avisos instala la app [ntfy](https://ntfy.sh) (gratis, sin cuenta) y suscríbete al mismo tema. Los temas de ntfy.sh son públicos: quien adivine el nombre puede leerlos, así que usa uno largo y aleatorio, o tu propio servidor ntfy. El aviso lleva solo el nombre de la pestaña y la herramienta que pide permiso (por ejemplo "Te espera: Bash"), nunca el comando.
 
 ## Cómo está hecho
 

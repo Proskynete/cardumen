@@ -27,6 +27,16 @@ pub enum UserEvent {
     Preview(std::path::PathBuf, Option<(u32, u32, Vec<u8>)>),
     /// `worktree::ensure` finished for this change: its directory, or git's error.
     Worktree(String, Result<std::path::PathBuf, String>),
+    /// The PR/MR dashboard's lists, for the focused directory they were loaded for.
+    Prs(Option<std::path::PathBuf>, Box<crate::prs::Dashboard>),
+    /// A dashboard row stayed selected for a moment: fetch its details (by URL).
+    PrDetailDue(String),
+    /// A dashboard row's details, by URL.
+    PrDetail(String, Result<crate::prs::Detail, String>),
+    /// `worktree::ensure_remote` finished for this branch.
+    PrCheckout(String, Result<std::path::PathBuf, String>),
+    /// A pane's waiting/done state started at this instant has lasted `[notify] after`.
+    NotifyDue(crate::layout::PaneId, std::time::Instant),
 }
 
 #[derive(Clone)]
