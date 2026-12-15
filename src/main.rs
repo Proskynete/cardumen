@@ -8,6 +8,7 @@ mod input;
 mod layout;
 mod links;
 mod markdown;
+mod prs;
 mod renderer;
 mod search;
 mod session;
@@ -78,6 +79,11 @@ const DIFF_FILE_H: f32 = 32.0;
 const DIFF_ROW_H: f32 = 18.0;
 const DOC_PX: f32 = 13.5;
 const DOC_LINE_H: f32 = 21.0;
+/// PR dashboard: row height, and the content width under which the preview goes below the table.
+const PRS_ROW_H: f32 = 48.0;
+const PRS_WIDE: f32 = 900.0;
+/// A dashboard list younger than this is reused when it opens again.
+const PRS_FRESH: Duration = Duration::from_secs(120);
 
 const BLINK: Duration = Duration::from_millis(530);
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -151,6 +157,17 @@ enum UiHit {
     CloseDoc,
     /// A link in the panel: index into `State::links`.
     Link(usize),
+    /// The panel's title: a double click renames the active tab.
+    PanelTitle,
+    /// The panel's Claude card: opens the whole message (`State::panel_text`).
+    ClaudeMessage,
+    /// The panel's "Ver los N abiertos": opens the PR dashboard on "Este repo".
+    OpenPrs,
+    /// A section tab of the PR dashboard.
+    PrsTab(usize),
+    /// A row of the PR dashboard.
+    PrsRow(usize),
+    ClosePrs,
 }
 
 /// Quick switcher (Cmd+P).
@@ -196,13 +213,34 @@ struct DiffView {
     want: Option<String>,
 }
 
-/// A Markdown file over the pane area, from Cmd+click on a `.md` path.
+/// Markdown over the pane area: a `.md` file (Cmd+click on its path) or
+/// Claude's last message (click on the panel's Claude card).
 struct DocView {
-    path: PathBuf,
+    /// Header line: the file's path, or what the text is.
+    title: String,
     text: String,
     scroll: f32,
     /// Lines wrapped for a text width, kept while the width holds.
     wrapped: Option<(f32, Vec<Vec<MdWord>>)>,
+}
+
+/// The PR/MR dashboard (Cmd+E) over the pane area.
+struct PrsView {
+    section: prs::Section,
+    sel: usize,
+    /// Table scroll in pixels, whole rows.
+    scroll: f32,
+    preview_scroll: f32,
+    data: Option<prs::Dashboard>,
+    fetched: Option<Instant>,
+    loading: bool,
+    /// Details by URL, kept while the dashboard is open.
+    details: HashMap<String, Result<prs::Detail, String>>,
+    loading_detail: Option<String>,
+    /// The last action's message; `true` when it is an error.
+    notice: Option<(String, bool)>,
+    /// Preview lines wrapped for (row URL + whether details are in, width).
+    wrapped: Option<(String, f32, Vec<Vec<MdWord>>)>,
 }
 
 enum TabHit {
@@ -237,6 +275,8 @@ struct State {
     /// IME composition in progress (dead key pending), drawn at the cursor.
     preedit: String,
     last_tab_click: Option<(Instant, usize)>,
+    /// Last click on the panel's title, to tell a double click.
+    last_title_click: Option<Instant>,
     dragging_tab: Option<TabDrag>,
     /// Drawn x of each tab (by tab id), eased towards its slot every frame.
     tab_x: HashMap<u64, f32>,
@@ -259,6 +299,11 @@ struct State {
     ui_hits: Vec<(Rect, UiHit)>,
     /// URLs behind `UiHit::Link`, rebuilt with the hit-boxes every frame.
     links: Vec<String>,
+    /// Text of the panel's Claude card as last drawn, opened whole by `UiHit::ClaudeMessage`.
+    panel_text: Option<String>,
+    prs: Option<PrsView>,
+    /// The last dashboard lists: when, and for which focused directory.
+    prs_cache: Option<(Instant, Option<PathBuf>, prs::Dashboard)>,
     /// Hand cursor shown: the mouse is over a clickable link.
     pointer: bool,
     /// Image under the mouse while Cmd is held.
@@ -322,7 +367,7 @@ impl State {
 
     /// Something is drawn instead of the pane cards.
     fn overlay(&self) -> bool {
-        self.diff.is_some() || self.doc.is_some()
+        self.diff.is_some() || self.doc.is_some() || self.prs.is_some()
     }
 
     /// Tell the context worker which shells exist.
@@ -687,7 +732,18 @@ impl State {
         let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
 
         let mut y = BAR_H * s;
-        out.push(label(left, y, title, Face::Sans, 16.0 * s, true, theme::FOREGROUND, tw));
+        let title_px = 16.0 * s;
+        match &self.renaming {
+            // Renaming the active tab: its edit buffer, with the IME preedit and the caret.
+            Some((i, buf, c)) if *i == self.tabs.active => {
+                let text = format!("{}{}{}", &buf[..*c], self.preedit, &buf[*c..]);
+                let cw = self.fonts.run(&text[..c + self.preedit.len()], Face::Sans, title_px, true).width.min(tw);
+                out.push(Chrome::Rect { rect: Rect { x: left + cw + s, y, w: 2.0 * s, h: title_px * 1.3 }, color: theme::ACCENT });
+                out.push(label(left, y, text, Face::Sans, title_px, true, theme::FOREGROUND, tw));
+            }
+            _ => out.push(label(left, y, title, Face::Sans, title_px, true, theme::FOREGROUND, tw)),
+        }
+        self.ui_hits.push((Rect { x: left, y: y - 4.0 * s, w: tw, h: 28.0 * s }, UiHit::PanelTitle));
         y += 30.0 * s;
         // Resumen / Cambios switch.
         let mut x = left;
@@ -783,7 +839,7 @@ impl State {
             (Some(_), _, None) => (Some(("trabajando", theme::ACCENT)), None),
             (None, _, None) => (None, Some("Sin sesión de Claude en este panel.".into())),
         };
-        let mut lines = text.map(|t| self.wrap_md(&t, body_px, tw - 24.0 * s)).unwrap_or_default();
+        let mut lines = text.as_ref().map(|t| self.wrap_md(t, body_px, tw - 24.0 * s)).unwrap_or_default();
         let cut = lines.len() > 8;
         lines.truncate(8);
         if cut {
@@ -795,7 +851,8 @@ impl State {
                 l.push(MdWord { x, text: "…".into(), style: markdown::Style::Plain, url: None });
             }
         }
-        let card_h = 20.0 * s + lines.len() as f32 * line_h + if pill.is_some() { 24.0 * s } else { 0.0 };
+        let more_h = if cut { 24.0 * s } else { 0.0 };
+        let card_h = 20.0 * s + lines.len() as f32 * line_h + if pill.is_some() { 24.0 * s } else { 0.0 } + more_h;
         out.push(Chrome::Round { rect: Rect { x: left, y, w: tw, h: card_h }, radius: 12.0 * s, color: CARD });
         let mut cy = y + 10.0 * s;
         if let Some((t, c)) = pill {
@@ -803,6 +860,15 @@ impl State {
             cy += 24.0 * s;
         }
         self.draw_md(out, &lines, left + 12.0 * s, cy, body_px, line_h, tw - 24.0 * s);
+        if cut {
+            let more_y = cy + lines.len() as f32 * line_h + 6.0 * s;
+            out.push(label(left + 12.0 * s, more_y, "Ver completo ›".into(), Face::Sans, 12.0 * s, false, theme::ACCENT, tw - 24.0 * s));
+        }
+        // After the card's own links, so a click on one of them still opens it.
+        if text.is_some() {
+            self.ui_hits.push((Rect { x: left, y, w: tw, h: card_h }, UiHit::ClaudeMessage));
+        }
+        self.panel_text = text;
         y += card_h + 16.0 * s;
 
         // PR / MR: this branch's (even if merged) first, then the newest open ones.
@@ -869,15 +935,10 @@ impl State {
         // More open than shown: link to the full list.
         let shown_open = ctx.open.list.len().min(context::PR_LIST_SHOWN);
         if total > shown_open {
-            let url = ctx.open.list.first().and_then(|p| links::pr_list_url(&p.url));
             let text = format!("Ver los {}{} abiertos", total, if total >= context::PR_LIST_LIMIT { "+" } else { "" });
             let w = self.fonts.run(&text, Face::Sans, 12.0 * s, false).width;
-            let color = if url.is_some() { theme::ACCENT } else { theme::MUTED };
-            out.push(label(left, y, text, Face::Sans, 12.0 * s, false, color, tw));
-            if let Some(url) = url {
-                self.ui_hits.push((Rect { x: left, y, w, h: 18.0 * s }, UiHit::Link(self.links.len())));
-                self.links.push(url);
-            }
+            out.push(label(left, y, text, Face::Sans, 12.0 * s, false, theme::ACCENT, tw));
+            self.ui_hits.push((Rect { x: left, y, w, h: 18.0 * s }, UiHit::OpenPrs));
             y += 26.0 * s;
         }
         y += 8.0 * s;
@@ -1275,6 +1336,409 @@ impl State {
         }
     }
 
+    /// Cmd+E: open the PR dashboard on "Míos", or close it.
+    fn toggle_prs(&mut self) {
+        if self.prs.take().is_some() {
+            self.window.request_redraw();
+        } else {
+            self.open_prs(prs::Section::Mine);
+        }
+    }
+
+    /// The focused pane's repository, else its directory.
+    fn focused_dir(&self) -> Option<PathBuf> {
+        let pane = self.focused();
+        pane.ctx.as_ref().map(|c| c.repo.clone()).or_else(|| pane.session.cwd())
+    }
+
+    /// Open the dashboard on `section` (or switch to it), reusing a fresh list for the same repo.
+    fn open_prs(&mut self, section: prs::Section) {
+        if self.prs.is_some() {
+            self.prs_section(section);
+            return;
+        }
+        let dir = self.focused_dir();
+        let cached = self.prs_cache.as_ref().filter(|(at, d, _)| at.elapsed() < PRS_FRESH && *d == dir);
+        self.prs = Some(PrsView {
+            section,
+            sel: 0,
+            scroll: 0.0,
+            preview_scroll: 0.0,
+            data: cached.map(|(_, _, d)| d.clone()),
+            fetched: cached.map(|(at, ..)| *at),
+            loading: false,
+            details: HashMap::new(),
+            loading_detail: None,
+            notice: None,
+            wrapped: None,
+        });
+        if cached.is_some() {
+            self.prs_select(0);
+        } else {
+            self.load_prs();
+        }
+        self.window.request_redraw();
+    }
+
+    /// Fetch the lists off the UI thread; the old rows stay while it runs.
+    fn load_prs(&mut self) {
+        let Some(v) = self.prs.as_mut() else { return };
+        if v.loading {
+            return;
+        }
+        v.loading = true;
+        let dir = self.focused_dir();
+        let panes: Vec<PathBuf> = self.panes.values().filter_map(|p| p.ctx.as_ref().map(|c| c.repo.clone())).collect();
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("prs".into()).spawn(move || {
+            let dash = prs::load(dir.as_deref(), &panes);
+            let _ = proxy.send_event(UserEvent::Prs(dir, Box::new(dash)));
+        });
+        self.window.request_redraw();
+    }
+
+    fn prs_loaded(&mut self, dir: Option<PathBuf>, dash: prs::Dashboard) {
+        self.prs_cache = Some((Instant::now(), dir, dash.clone()));
+        let Some(v) = self.prs.as_mut() else { return };
+        // Keep the selected PR selected across a refresh.
+        let url = v.data.as_ref().and_then(|d| d.rows[v.section.index()].get(v.sel)).map(|r| r.url.clone());
+        let sel = url.and_then(|u| dash.rows[v.section.index()].iter().position(|r| r.url == u)).unwrap_or(0);
+        v.data = Some(dash);
+        v.fetched = Some(Instant::now());
+        v.loading = false;
+        v.details.clear();
+        v.wrapped = None;
+        self.prs_select(sel);
+    }
+
+    /// Rows of the dashboard's current section.
+    fn prs_rows(&self) -> &[prs::Row] {
+        self.prs.as_ref().and_then(|v| v.data.as_ref().map(|d| d.rows[v.section.index()].as_slice())).unwrap_or(&[])
+    }
+
+    fn prs_section(&mut self, section: prs::Section) {
+        let Some(v) = self.prs.as_mut() else { return };
+        if v.section != section {
+            v.section = section;
+            v.scroll = 0.0;
+            self.prs_select(0);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Select row `i` (clamped), keep it in view, and ask for its details.
+    fn prs_select(&mut self, i: usize) {
+        let n = self.prs_rows().len();
+        let row_h = PRS_ROW_H * self.scale();
+        let list_h = self.prs_list().h;
+        let Some(v) = self.prs.as_mut() else { return };
+        let i = i.min(n.saturating_sub(1));
+        if i != v.sel {
+            v.preview_scroll = 0.0;
+        }
+        v.sel = i;
+        v.scroll = diff::reveal(v.scroll, i, row_h, list_h);
+        v.notice = None;
+        self.window.request_redraw();
+        let Some(url) = self.prs_rows().get(i).map(|r| r.url.clone()) else { return };
+        let v = self.prs.as_ref().expect("checked above");
+        if v.details.contains_key(&url) || v.loading_detail.as_ref() == Some(&url) {
+            return;
+        }
+        // Holding j/k must not start one process per row: fetch once the selection rests.
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("pr-detail-due".into()).spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = proxy.send_event(UserEvent::PrDetailDue(url));
+        });
+    }
+
+    /// Fetch a row's details if it is still the selected one.
+    fn prs_fetch_detail(&mut self, url: String) {
+        let Some(row) = self.prs.as_ref().and_then(|v| self.prs_rows().get(v.sel)).filter(|r| r.url == url).cloned() else { return };
+        let Some(v) = self.prs.as_mut() else { return };
+        if v.details.contains_key(&url) || v.loading_detail.as_ref() == Some(&url) {
+            return;
+        }
+        v.loading_detail = Some(url.clone());
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("pr-detail".into()).spawn(move || {
+            let detail = prs::detail(&row);
+            let _ = proxy.send_event(UserEvent::PrDetail(url, detail));
+        });
+    }
+
+    /// Dashboard areas: the table and the preview.
+    fn prs_geom(&self) -> (Rect, Rect) {
+        let s = self.scale();
+        let r = self.content_rect();
+        let top = r.y + DIFF_HEAD_H * s + s;
+        let h = r.y + r.h - top;
+        if r.w / s >= PRS_WIDE {
+            let tw = (r.w * 0.56).floor();
+            (Rect { x: r.x, y: top, w: tw, h }, Rect { x: r.x + tw + s, y: top, w: r.w - tw - s, h })
+        } else {
+            let th = (h * 0.5).floor();
+            (Rect { x: r.x, y: top, w: r.w, h: th }, Rect { x: r.x, y: top + th + s, w: r.w, h: h - th - s })
+        }
+    }
+
+    /// Messages shown above the rows: loading, provider errors, not in a repo, empty.
+    fn prs_messages(&self) -> Vec<(String, Rgb)> {
+        let Some(v) = self.prs.as_ref() else { return vec![] };
+        let Some(d) = v.data.as_ref() else {
+            return vec![("Cargando…".into(), theme::MUTED)];
+        };
+        let name = |p: context::Provider| if p == context::Provider::GitHub { "GitHub" } else { "GitLab" };
+        let mut out = vec![];
+        if v.section == prs::Section::Repo && d.repo.is_none() {
+            out.push(("Fuera de un repo con GitHub/GitLab".to_string(), theme::MUTED));
+        }
+        for (p, e) in &d.errors {
+            if v.section != prs::Section::Repo || d.repo.as_ref().is_some_and(|(rp, _)| rp == p) {
+                out.push((format!("{}: {e}", name(*p)), WARM));
+            }
+        }
+        if out.is_empty() && d.rows[v.section.index()].is_empty() {
+            out.push(("Sin PR/MR abiertos".into(), theme::MUTED));
+        }
+        out
+    }
+
+    /// Where the rows go: the table under its messages, above the notice line.
+    fn prs_list(&self) -> Rect {
+        let s = self.scale();
+        let table = self.prs_geom().0;
+        let top = table.y + 8.0 * s + self.prs_messages().len() as f32 * 22.0 * s;
+        Rect { x: table.x, y: top, w: table.w, h: (table.y + table.h - 30.0 * s - top).max(0.0) }
+    }
+
+    /// Scroll the table (whole rows) or the preview by `dy` pixels.
+    fn prs_scroll(&mut self, dy: f32, preview: bool) {
+        let s = self.scale();
+        let n = self.prs_rows().len();
+        let (list_h, preview_h) = (self.prs_list().h, self.prs_geom().1.h - 32.0 * s);
+        let Some(v) = self.prs.as_mut() else { return };
+        if preview {
+            let rows = v.wrapped.as_ref().map_or(0, |(.., l)| l.len());
+            v.preview_scroll = diff::clamp(v.preview_scroll + dy, rows, DOC_LINE_H * s, preview_h);
+        } else {
+            let row_h = PRS_ROW_H * s;
+            let to = diff::clamp(v.scroll + dy, n, row_h, list_h);
+            v.scroll = (to / row_h).round() * row_h;
+        }
+        self.window.request_redraw();
+    }
+
+    /// Keys while the dashboard is open (no Cmd).
+    fn prs_key(&mut self, key: &Key) {
+        let sel = self.prs.as_ref().map_or(0, |v| v.sel);
+        let page = (self.prs_geom().1.h * 0.8).max(DOC_LINE_H * self.scale());
+        let row = self.prs_rows().get(sel).cloned();
+        match key {
+            Key::Named(NamedKey::Escape) => self.toggle_prs(),
+            Key::Named(NamedKey::ArrowDown) => self.prs_select(sel + 1),
+            Key::Named(NamedKey::ArrowUp) => self.prs_select(sel.saturating_sub(1)),
+            Key::Named(NamedKey::Tab) => {
+                let i = self.prs.as_ref().map_or(0, |v| v.section.index());
+                let next = if self.mods.shift_key() { (i + 2) % 3 } else { (i + 1) % 3 };
+                self.prs_section(prs::Section::ALL[next]);
+            }
+            Key::Named(NamedKey::Space) => self.prs_scroll(if self.mods.shift_key() { -page } else { page }, true),
+            Key::Named(NamedKey::PageDown) => self.prs_scroll(page, true),
+            Key::Named(NamedKey::PageUp) => self.prs_scroll(-page, true),
+            Key::Named(NamedKey::Enter) => {
+                if let Some(r) = row {
+                    links::open(&r.url);
+                }
+            }
+            Key::Character(c) => match c.as_str() {
+                "j" => self.prs_select(sel + 1),
+                "k" => self.prs_select(sel.saturating_sub(1)),
+                "r" => self.load_prs(),
+                "o" => {
+                    if let Some(r) = row {
+                        links::open(&r.url);
+                    }
+                }
+                "y" => {
+                    if let Some(r) = row {
+                        let ok = self.clipboard.as_mut().is_some_and(|cb| cb.set_text(r.url.clone()).is_ok());
+                        self.prs_notice(if ok { format!("URL copiada: {}", r.url) } else { "No se pudo copiar la URL".into() }, !ok);
+                    }
+                }
+                "c" => {
+                    if let Some(r) = row {
+                        self.prs_checkout(&r);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn prs_notice(&mut self, text: String, error: bool) {
+        if let Some(v) = self.prs.as_mut() {
+            v.notice = Some((text, error));
+        }
+        self.window.request_redraw();
+    }
+
+    /// "c": the row's branch in a worktree of a clone open in some pane, off the UI thread.
+    fn prs_checkout(&mut self, row: &prs::Row) {
+        if row.fork {
+            self.prs_notice("Este PR viene de un fork: su rama no está en origin".into(), true);
+            return;
+        }
+        let clone = self.prs.as_ref().and_then(|v| v.data.as_ref()?.clone_of(row)).map(std::path::Path::to_path_buf);
+        let Some(repo) = clone else {
+            self.prs_notice(format!("Abre un panel en {} para hacer checkout", row.repo), true);
+            return;
+        };
+        self.prs_notice(format!("Creando worktree de {}…", row.branch), false);
+        let (branch, proxy) = (row.branch.clone(), self.proxy.clone());
+        let _ = std::thread::Builder::new().name("pr-checkout".into()).spawn(move || {
+            let result = worktree::ensure_remote(&repo, &branch);
+            let _ = proxy.send_event(UserEvent::PrCheckout(branch, result));
+        });
+    }
+
+    /// The PR dashboard, drawn instead of the pane cards.
+    fn prs_chrome(&mut self, out: &mut Vec<Chrome>) {
+        let s = self.scale();
+        let r = self.content_rect();
+        out.push(Chrome::Round { rect: r, radius: 12.0 * s, color: theme::BACKGROUND });
+        let (table, preview) = self.prs_geom();
+        let list = self.prs_list();
+        let messages = self.prs_messages();
+        let rows: Vec<prs::Row> = self.prs_rows().to_vec();
+        // Taken out while drawing so `self` stays free for measuring text.
+        let Some(mut v) = self.prs.take() else { return };
+        let esc = self.esc_button(out, r, UiHit::ClosePrs);
+
+        // Header: section tabs with counts, then the refresh state.
+        let head_px = 13.0 * s;
+        let hy = r.y + (DIFF_HEAD_H * s - head_px * 1.3) / 2.0;
+        let mut x = r.x + 16.0 * s;
+        for (i, sec) in prs::Section::ALL.into_iter().enumerate() {
+            let text = match &v.data {
+                Some(d) => format!("{} {}", sec.title(), d.rows[i].len()),
+                None => sec.title().to_string(),
+            };
+            let on = v.section == sec;
+            let w = self.fonts.run(&text, Face::Sans, head_px, on).width;
+            out.push(label(x, hy, text, Face::Sans, head_px, on, if on { theme::FOREGROUND } else { theme::MUTED }, w + s));
+            if on {
+                out.push(Chrome::Round { rect: Rect { x, y: r.y + DIFF_HEAD_H * s - 3.0 * s, w, h: 2.0 * s }, radius: s, color: theme::ACCENT });
+            }
+            self.ui_hits.push((Rect { x: x - 6.0 * s, y: r.y, w: w + 12.0 * s, h: DIFF_HEAD_H * s }, UiHit::PrsTab(i)));
+            x += w + 22.0 * s;
+        }
+        let state = match (v.loading, v.fetched) {
+            (true, _) => "Actualizando…".to_string(),
+            (false, Some(at)) => format!("{} · r actualiza", prs::ago(1_000_000 - at.elapsed().as_secs() as i64, 1_000_000).replace("ahora", "recién")),
+            _ => String::new(),
+        };
+        let sw = self.fonts.run(&state, Face::Sans, 11.5 * s, false).width;
+        if esc.x - 14.0 * s - sw > x {
+            out.push(label(esc.x - 14.0 * s - sw, hy + s, state, Face::Sans, 11.5 * s, false, theme::MUTED, sw + s));
+        }
+        out.push(Chrome::Rect { rect: Rect { x: r.x, y: r.y + DIFF_HEAD_H * s, w: r.w, h: s }, color: HAIRLINE });
+        if preview.x > table.x {
+            out.push(Chrome::Rect { rect: Rect { x: preview.x - s, y: table.y, w: s, h: table.h }, color: HAIRLINE });
+        } else {
+            out.push(Chrome::Rect { rect: Rect { x: table.x, y: preview.y - s, w: table.w, h: s }, color: HAIRLINE });
+        }
+
+        // Messages, then the rows.
+        let mut y = table.y + 8.0 * s;
+        for (text, color) in messages {
+            out.push(label(table.x + 16.0 * s, y, text, Face::Sans, 12.5 * s, false, color, table.w - 32.0 * s));
+            y += 22.0 * s;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let row_h = PRS_ROW_H * s;
+        v.scroll = diff::clamp(v.scroll, rows.len(), row_h, list.h);
+        for i in diff::visible(v.scroll, rows.len(), row_h, list.h) {
+            let ry = list.y + i as f32 * row_h - v.scroll;
+            if ry < list.y - 0.5 || ry + row_h > list.y + list.h + 0.5 {
+                continue;
+            }
+            let row = &rows[i];
+            let rect = Rect { x: table.x + 8.0 * s, y: ry, w: table.w - 16.0 * s, h: row_h - 4.0 * s };
+            if i == v.sel {
+                out.push(Chrome::Round { rect, radius: 8.0 * s, color: SELECTED });
+            }
+            let (left, right) = (rect.x + 10.0 * s, rect.x + rect.w - 10.0 * s);
+            // Line 1: provider, repo, number and author; the update time on the right.
+            let l1 = ry + 6.0 * s;
+            let mark = if row.provider == context::Provider::GitHub { "GH" } else { "GL" };
+            out.push(label(left, l1 + s, mark.into(), Face::Mono, 10.5 * s, true, theme::MUTED, 24.0 * s));
+            let when = prs::ago(row.updated, now);
+            let ww = self.fonts.run(&when, Face::Sans, 11.5 * s, false).width;
+            out.push(label(right - ww, l1, when, Face::Sans, 11.5 * s, false, theme::MUTED, ww + s));
+            let meta = format!("{} {} · {}", row.repo, row.number, row.author);
+            out.push(label(left + 26.0 * s, l1, meta, Face::Sans, 11.5 * s, false, theme::MUTED, right - ww - left - 40.0 * s));
+            // Line 2: CI, title; state and line counts on the right.
+            let l2 = ry + 24.0 * s;
+            let (ci, ci_color) = match row.ci {
+                Some(context::Ci::Passed) => ("✓", SUCCESS),
+                Some(context::Ci::Failed) => ("✗", WARM),
+                Some(context::Ci::Running) => ("●", theme::ACCENT),
+                None => ("", theme::MUTED),
+            };
+            out.push(label(left, l2, ci.into(), Face::Sans, 12.5 * s, true, ci_color, 20.0 * s));
+            let state_color = match row.state {
+                context::PrState::Approved => SUCCESS,
+                context::PrState::ChangesRequested => WARM,
+                context::PrState::Draft => theme::MUTED,
+                _ => theme::ACCENT,
+            };
+            let counts = [(format!("+{}", row.added), SUCCESS), (format!("−{}", row.removed), ERROR)];
+            let mut rx = right;
+            for (t, c) in counts.into_iter().rev() {
+                let w = self.fonts.run(&t, Face::Mono, 11.0 * s, false).width;
+                rx -= w;
+                out.push(label(rx, l2 + s, t, Face::Mono, 11.0 * s, false, c, w + s));
+                rx -= 8.0 * s;
+            }
+            let st = row.state.label();
+            let stw = self.fonts.run(st, Face::Sans, 11.5 * s, false).width;
+            rx -= stw;
+            out.push(label(rx, l2, st.into(), Face::Sans, 11.5 * s, false, state_color, stw + s));
+            out.push(label(left + 18.0 * s, l2, row.title.clone(), Face::Sans, 12.5 * s, i == v.sel, theme::FOREGROUND, rx - left - 32.0 * s));
+            self.ui_hits.push((rect, UiHit::PrsRow(i)));
+        }
+
+        // Notice line under the table, then the key hints.
+        let ny = table.y + table.h - 24.0 * s;
+        let (text, color) = match &v.notice {
+            Some((t, true)) => (t.clone(), WARM),
+            Some((t, false)) => (t.clone(), theme::ACCENT),
+            None => ("↑↓ elegir · ⏎ abrir · y copiar URL · c checkout · ⇥ sección".into(), theme::MUTED),
+        };
+        out.push(label(table.x + 16.0 * s, ny, text, Face::Sans, 11.5 * s, false, color, table.w - 32.0 * s));
+
+        // Preview of the selected row.
+        if let Some(row) = rows.get(v.sel) {
+            let (px, line_h) = (DOC_PX * s, DOC_LINE_H * s);
+            let body = Rect { x: preview.x + 20.0 * s, y: preview.y + 16.0 * s, w: preview.w - 40.0 * s, h: preview.h - 32.0 * s };
+            let detail = v.details.get(&row.url);
+            let key = format!("{}|{}", row.url, detail.is_some());
+            if v.wrapped.as_ref().is_none_or(|(k, w, _)| *k != key || *w != body.w) {
+                let md = prs::preview_md(row, detail, now);
+                v.wrapped = Some((key, body.w, self.wrap_md(&md, px, body.w)));
+            }
+            let (key, w, lines) = v.wrapped.take().expect("just set");
+            v.preview_scroll = diff::clamp(v.preview_scroll, lines.len(), line_h, body.h);
+            let range = diff::visible(v.preview_scroll, lines.len(), line_h, body.h);
+            self.draw_md(out, &lines[range], body.x, body.y, px, line_h, body.w);
+            v.wrapped = Some((key, w, lines));
+        }
+        self.prs = Some(v);
+    }
+
     /// The "esc" button at the right of an overlay's header; returns its rect.
     fn esc_button(&mut self, out: &mut Vec<Chrome>, r: Rect, hit: UiHit) -> Rect {
         let s = self.scale();
@@ -1293,7 +1757,12 @@ impl State {
             Ok(m) if m.len() > 1 << 20 => "Archivo demasiado grande para mostrarlo aquí.".into(),
             _ => std::fs::read_to_string(&path).unwrap_or_else(|e| format!("No se pudo leer el archivo: {e}")),
         };
-        self.doc = Some(DocView { path, text, scroll: 0.0, wrapped: None });
+        self.open_text(path.to_string_lossy().into_owned(), text);
+    }
+
+    /// Show Markdown text instead of the pane cards.
+    fn open_text(&mut self, title: String, text: String) {
+        self.doc = Some(DocView { title, text, scroll: 0.0, wrapped: None });
         self.window.request_redraw();
     }
 
@@ -1347,7 +1816,7 @@ impl State {
         let Some(mut v) = self.doc.take() else { return };
         let esc = self.esc_button(out, r, UiHit::CloseDoc);
         let hy = r.y + (DIFF_HEAD_H * s - 13.0 * s * 1.3) / 2.0;
-        out.push(label(r.x + 16.0 * s, hy, v.path.to_string_lossy().into_owned(), Face::Sans, 13.0 * s, true, theme::FOREGROUND, esc.x - r.x - 30.0 * s));
+        out.push(label(r.x + 16.0 * s, hy, v.title.clone(), Face::Sans, 13.0 * s, true, theme::FOREGROUND, esc.x - r.x - 30.0 * s));
         out.push(Chrome::Rect { rect: Rect { x: r.x, y: r.y + DIFF_HEAD_H * s, w: r.w, h: s }, color: HAIRLINE });
 
         let (px, line_h) = (DOC_PX * s, DOC_LINE_H * s);
@@ -1635,8 +2104,8 @@ impl State {
         });
     }
 
-    /// A new tab in `dir` named `name` that runs `command` once its shell is ready.
-    fn open_tab_running(&mut self, dir: PathBuf, name: String, command: &str) {
+    /// A new tab in `dir` named `name` that runs `command`, if any, once its shell is ready.
+    fn open_tab_running(&mut self, dir: PathBuf, name: String, command: Option<&str>) {
         let id = self.take_id();
         self.tabs.open(id);
         if !self.spawn_pane(id, false, Some(dir)) {
@@ -1645,7 +2114,9 @@ impl State {
             return;
         }
         self.tabs.active_mut().name = Some(name);
-        self.startup.push((id, format!("{command}\r"), Instant::now() + Duration::from_secs(5)));
+        if let Some(command) = command {
+            self.startup.push((id, format!("{command}\r"), Instant::now() + Duration::from_secs(5)));
+        }
         self.relayout();
         self.after_tab_change();
     }
@@ -1776,6 +2247,8 @@ impl State {
             self.diff_chrome(&mut out);
         } else if self.doc.is_some() {
             self.doc_chrome(&mut out);
+        } else if self.prs.is_some() {
+            self.prs_chrome(&mut out);
         } else {
             self.panes_chrome(&mut out);
         }
@@ -1949,7 +2422,7 @@ impl State {
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
         let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
         let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some());
-        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_)) && r.contains(x, y));
+        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
             self.pointer = over_link;
@@ -2285,6 +2758,7 @@ impl State {
             }
             "u" => self.toggle_usage(),
             "g" => self.toggle_diff(),
+            "e" => self.toggle_prs(),
             "=" | "+" => self.set_font_size(self.font_points + 1.0),
             "-" => self.set_font_size(self.font_points - 1.0),
             "0" => self.set_font_size(self.config.font.size),
@@ -2457,6 +2931,7 @@ impl ApplicationHandler<UserEvent> for App {
             renaming: None,
             preedit: String::new(),
             last_tab_click: None,
+            last_title_click: None,
             dragging_tab: None,
             tab_x: HashMap::new(),
             animating: false,
@@ -2476,6 +2951,9 @@ impl ApplicationHandler<UserEvent> for App {
             footer_hover: false,
             ui_hits: vec![],
             links: vec![],
+            panel_text: None,
+            prs: None,
+            prs_cache: None,
             pointer: false,
             preview: None,
             meta_alt: false,
@@ -2518,7 +2996,7 @@ impl ApplicationHandler<UserEvent> for App {
                         if mine {
                             st.switcher = None;
                         }
-                        st.open_tab_running(dir, change, "claude");
+                        st.open_tab_running(dir, change, Some("claude"));
                     }
                     Err(e) => {
                         if let Some(sw) = st.switcher.as_mut().filter(|_| mine) {
@@ -2547,6 +3025,39 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Diff(repo, d) => {
                 st.diff_loaded(repo, d);
+                return;
+            }
+            UserEvent::Prs(dir, dash) => {
+                st.prs_loaded(dir, *dash);
+                return;
+            }
+            UserEvent::PrDetailDue(url) => {
+                st.prs_fetch_detail(url);
+                return;
+            }
+            UserEvent::PrDetail(url, detail) => {
+                if let Some(v) = st.prs.as_mut() {
+                    if v.loading_detail.as_ref() == Some(&url) {
+                        v.loading_detail = None;
+                    }
+                    v.details.insert(url, detail);
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            UserEvent::PrCheckout(branch, result) => {
+                match result {
+                    Ok(dir) => {
+                        st.prs = None;
+                        st.open_tab_running(dir, branch, None);
+                    }
+                    Err(e) => {
+                        if let Some(v) = st.prs.as_mut() {
+                            v.notice = Some((e, true));
+                        }
+                        st.window.request_redraw();
+                    }
+                }
                 return;
             }
             UserEvent::Context(update) => {
@@ -2791,8 +3302,10 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     } else if st.diff.is_some() {
                         st.diff_key(&event.logical_key);
-                    } else {
+                    } else if st.doc.is_some() {
                         st.doc_key(&event.logical_key);
+                    } else {
+                        st.prs_key(&event.logical_key);
                     }
                     return;
                 }
@@ -2921,6 +3434,40 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(UiHit::ClosePane(id)) => {
                             if st.close_pane(id) {
                                 event_loop.exit();
+                            }
+                            return;
+                        }
+                        Some(UiHit::PanelTitle) => {
+                            let now = Instant::now();
+                            let double = st.last_title_click.is_some_and(|t| now - t < MULTI_CLICK);
+                            st.last_title_click = Some(now);
+                            if double && st.renaming.is_none() {
+                                st.start_rename(st.tabs.active);
+                            }
+                            return;
+                        }
+                        Some(UiHit::OpenPrs) => {
+                            st.commit_rename();
+                            st.open_prs(prs::Section::Repo);
+                            return;
+                        }
+                        Some(UiHit::PrsTab(i)) => {
+                            st.prs_section(prs::Section::ALL[i]);
+                            return;
+                        }
+                        Some(UiHit::PrsRow(i)) => {
+                            st.prs_select(i);
+                            return;
+                        }
+                        Some(UiHit::ClosePrs) => {
+                            st.toggle_prs();
+                            return;
+                        }
+                        Some(UiHit::ClaudeMessage) => {
+                            st.commit_rename();
+                            if let Some(text) = st.panel_text.clone() {
+                                let title = format!("Claude · {}", st.tab_title(st.tabs.active));
+                                st.open_text(title, text);
                             }
                             return;
                         }
@@ -3056,6 +3603,14 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::PixelDelta(p) => -p.y as f32,
                 };
                 st.doc_scroll(dy);
+            }
+            WindowEvent::MouseWheel { delta, .. } if st.diff.is_none() && st.prs.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * DOC_LINE_H * st.scale(),
+                    MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                };
+                let preview = st.prs_geom().1;
+                st.prs_scroll(dy, preview.contains(st.mouse.x as f32, st.mouse.y as f32));
             }
             WindowEvent::MouseWheel { delta, .. } if st.diff.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
                 let dy = match delta {

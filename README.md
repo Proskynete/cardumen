@@ -57,15 +57,17 @@ Para desarrollo: `cargo run --release`.
 | Cmd+1…8, Cmd+9 | ir a la pestaña 1–8, a la última |
 | Cmd+Shift+[ / ], Ctrl+Tab | pestaña anterior / siguiente |
 | Arrastrar, Cmd+Shift+←/→ | mover la pestaña |
-| Doble clic, Cmd+Shift+R | renombrar la pestaña |
+| Doble clic (pestaña o título del panel), Cmd+Shift+R | renombrar la pestaña |
 | Cmd+J | ir a la sesión que te espera (otra vez: la siguiente) |
 | Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto |
 | Cmd+B | mostrar / ocultar el sidebar de sesiones |
 | Cmd+I | mostrar / ocultar el panel Resumen |
 | Cmd+G | ver el diff completo |
+| Cmd+E | PRs/MRs de GitHub y GitLab: míos, por revisar, este repo (⏎ abre, y copia URL, c checkout en worktree) |
 | Cmd+F | buscar en el panel (Enter: anterior, Shift+Enter: siguiente, Esc cierra) |
 | Cmd+clic, Cmd+hover | abrir un link / previsualizar una imagen |
 | Cmd+U | panel de uso (Esc cierra) |
+| Clic en la tarjeta de Claude | ver su último mensaje completo |
 | Cmd+C / Cmd+V | copiar / pegar (seleccionar también copia) |
 | Cmd+= / Cmd+- / Cmd+0 | tamaño de fuente |
 | Option+←/→, Cmd+←/→, Cmd+⌫ | palabra, inicio/fin de línea, borrar línea |
