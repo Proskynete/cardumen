@@ -27,7 +27,13 @@
 - [x] 4.2 "c": find a pane whose repo's `origin` matches the PR repo (host + path, ssh/https and `.git` ignored); refuse forks and unmatched repos with a notice
 - [x] 4.3 Checkout: `git fetch origin <branch>`, local tracking branch if missing, `worktree::ensure_remote`, open a tab named after the branch (no `claude`); git errors shown as the notice
 
-## 5. Verify
+## 5. Date range and clicks
 
-- [x] 5.1 `cargo test`, `cargo clippy` with no new warnings
-- [ ] 5.2 By hand: GitHub personal PRs and GitLab work MRs together in "Míos"; "Por revisar"; "Este repo" in both kinds of repo; glab logged out shows its line while GitHub still lists; checkout of a same-repo PR; no `gh`/`glab` process while the dashboard is closed
+- [ ] 5.1 `prs::Range` presets and the `since` date; `updated:>=` in the GitHub searches and `updatedAfter` in the GitLab lists; tests
+- [ ] 5.2 Chips above the rows (click and "f"), refetch on change, preset kept in `State`, cache keyed by preset
+- [ ] 5.3 A click on a row selects it and opens it; hand pointer; "hace N años" past a year
+
+## 6. Verify
+
+- [x] 6.1 `cargo test`, `cargo clippy` with no new warnings
+- [ ] 6.2 By hand: GitHub personal PRs and GitLab work MRs together in "Míos"; "Por revisar"; "Este repo" in both kinds of repo; glab logged out shows its line while GitHub still lists; checkout of a same-repo PR; no `gh`/`glab` process while the dashboard is closed

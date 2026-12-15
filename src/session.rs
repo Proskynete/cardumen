@@ -28,7 +28,7 @@ pub enum UserEvent {
     /// `worktree::ensure` finished for this change: its directory, or git's error.
     Worktree(String, Result<std::path::PathBuf, String>),
     /// The PR/MR dashboard's lists, for the focused directory they were loaded for.
-    Prs(Option<std::path::PathBuf>, Box<crate::prs::Dashboard>),
+    Prs(Option<std::path::PathBuf>, crate::prs::Range, Box<crate::prs::Dashboard>),
     /// A dashboard row stayed selected for a moment: fetch its details (by URL).
     PrDetailDue(String),
     /// A dashboard row's details, by URL.

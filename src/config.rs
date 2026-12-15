@@ -127,6 +127,33 @@ mod tests {
         assert_eq!(parse("").unwrap().notify.url, None);
     }
 
+    /// `config.example.toml` documents every option and stays valid when uncommented.
+    #[test]
+    fn example_template_is_complete_and_valid() {
+        let template = include_str!("../config.example.toml");
+        // Uncomment "# key = value" lines; prose comments have no " = ".
+        let uncommented: String = template
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest) if rest.split_once(" = ").is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_')) => rest,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = parse(&uncommented).unwrap();
+        assert_eq!(c.notify.url.as_deref(), Some("https://ntfy.sh/un-tema-largo-y-dificil-de-adivinar"));
+        assert_eq!(c.context_window, Some(1_000_000));
+        // Every field must be in the template: add it there when adding it here.
+        let fields = ["scrollback", "welcome", "user_name", "meta_option", "context_window", "[font]", "family", "size", "[notify]", "url", "after", "done"];
+        for f in fields {
+            let key = if f.starts_with('[') { f.to_string() } else { format!("# {f} = ") };
+            assert!(template.contains(&key), "{f} missing from config.example.toml");
+        }
+        let Config { font: FontConfig { family: _, size: _ }, scrollback: _, welcome: _, user_name: _, meta_option: _, context_window: _, notify: NotifyConfig { url: _, after: _, done: _ } } = Config::default();
+        // Everything commented out behaves like having no file.
+        assert_eq!(parse(template).unwrap(), Config::default());
+    }
+
     #[test]
     fn invalid_file_reports_location() {
         let err = parse("[font]\nsize = \"big\"").unwrap_err();

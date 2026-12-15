@@ -129,7 +129,7 @@ pub fn parse_time(s: &str) -> Option<i64> {
     Some(base - offset)
 }
 
-/// "hace 5 min", "hace 3 h", "hace 2 d", "hace 3 sem", "hace 4 meses".
+/// "hace 5 min", "hace 3 h", "hace 2 d", "hace 3 sem", "hace 4 meses", "hace 2 años".
 pub fn ago(then: i64, now: i64) -> String {
     if then <= 0 {
         return String::new();
@@ -141,11 +141,81 @@ pub fn ago(then: i64, now: i64) -> String {
         3600..86_400 => format!("hace {} h", d / 3600),
         86_400..604_800 => format!("hace {} d", d / 86_400),
         604_800..2_592_000 => format!("hace {} sem", d / 604_800),
-        _ => match d / 2_592_000 {
+        2_592_000..31_536_000 => match d / 2_592_000 {
             1 => "hace 1 mes".into(),
             n => format!("hace {n} meses"),
         },
+        _ => match d / 31_536_000 {
+            1 => "hace 1 año".into(),
+            n => format!("hace {n} años"),
+        },
     }
+}
+
+// ---------------------------------------------------------------- date range
+
+/// Last-update filter of the dashboard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Range {
+    Week,
+    Month,
+    Quarter,
+    Year,
+    #[default]
+    All,
+}
+
+impl Range {
+    pub const ALL: [Range; 5] = [Range::Week, Range::Month, Range::Quarter, Range::Year, Range::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Range::Week => "7 días",
+            Range::Month => "30 días",
+            Range::Quarter => "90 días",
+            Range::Year => "1 año",
+            Range::All => "Todo",
+        }
+    }
+
+    pub fn next(self) -> Range {
+        let i = Range::ALL.iter().position(|r| *r == self).unwrap_or(0);
+        Range::ALL[(i + 1) % Range::ALL.len()]
+    }
+
+    fn days(self) -> Option<i64> {
+        match self {
+            Range::Week => Some(7),
+            Range::Month => Some(30),
+            Range::Quarter => Some(90),
+            Range::Year => Some(365),
+            Range::All => None,
+        }
+    }
+
+    /// "2026-11-15": the first day included, counted back from `now` (unix seconds, UTC).
+    pub fn since(self, now: i64) -> Option<String> {
+        Some(date(now - self.days()? * 86_400))
+    }
+}
+
+/// Unix seconds → "YYYY-MM-DD" (UTC).
+fn date(t: i64) -> String {
+    // Civil from days (Howard Hinnant).
+    let z = t.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 // ---------------------------------------------------------------- queries
@@ -159,9 +229,10 @@ fn plain(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
 }
 
-/// One search per section; `repo` adds "Este repo".
-pub fn gh_query(repo: Option<&str>) -> String {
-    let search = |alias: &str, filter: &str| format!("{alias}: search(query: \"is:pr is:open archived:false {filter} sort:updated-desc\", type: ISSUE, first: {LIMIT}) {{ nodes {{ ...F }} }}");
+/// One search per section; `repo` adds "Este repo"; `since` ("YYYY-MM-DD") keeps recent updates.
+pub fn gh_query(repo: Option<&str>, since: Option<&str>) -> String {
+    let updated = since.map_or(String::new(), |d| format!(" updated:>={d}"));
+    let search = |alias: &str, filter: &str| format!("{alias}: search(query: \"is:pr is:open archived:false {filter}{updated} sort:updated-desc\", type: ISSUE, first: {LIMIT}) {{ nodes {{ ...F }} }}");
     let mut q = format!("query {{ {} {}", search("mine", "author:@me"), search("review", "review-requested:@me"));
     if let Some(r) = repo.filter(|r| plain(r)) {
         q.push(' ');
@@ -170,8 +241,9 @@ pub fn gh_query(repo: Option<&str>) -> String {
     format!("{q} }} {GH_FIELDS}")
 }
 
-pub fn gl_query(project: Option<&str>) -> String {
-    let list = |field: &str| format!("{field}(state: opened, first: {LIMIT}, sort: UPDATED_DESC) {{ nodes {{ ...F }} }}");
+pub fn gl_query(project: Option<&str>, since: Option<&str>) -> String {
+    let updated = since.map_or(String::new(), |d| format!(", updatedAfter: \"{d}T00:00:00Z\""));
+    let list = |field: &str| format!("{field}(state: opened, first: {LIMIT}, sort: UPDATED_DESC{updated}) {{ nodes {{ ...F }} }}");
     let mut q = format!("query {{ currentUser {{ {} {} }}", list("authoredMergeRequests"), list("reviewRequestedMergeRequests"));
     if let Some(p) = project.filter(|p| plain(p)) {
         q.push_str(&format!(" project(fullPath: \"{p}\") {{ {} }}", list("mergeRequests")));
@@ -464,14 +536,16 @@ fn origin(dir: &Path) -> Option<(Provider, String, String)> {
 }
 
 /// List all sections. `focused` is the focused pane's directory; `panes` every pane's.
-pub fn load(focused: Option<&Path>, panes: &[PathBuf]) -> Dashboard {
+pub fn load(focused: Option<&Path>, panes: &[PathBuf], range: Range) -> Dashboard {
+    let since = range.since(now());
+    let since = since.as_deref();
     let here = focused.and_then(origin);
     let gl_host = here.as_ref().filter(|(p, ..)| *p == Provider::GitLab).map_or("gitlab.com".to_string(), |(_, h, _)| h.clone());
     let repo_on = |p: Provider| here.as_ref().filter(|(q, ..)| *q == p).map(|(_, _, path)| path.as_str());
 
     let (gh, gl) = std::thread::scope(|s| {
-        let gh = s.spawn(|| graphql("gh", None, &gh_query(repo_on(Provider::GitHub))).and_then(|j| parse_gh(&j)));
-        let gl = s.spawn(|| graphql("glab", Some(&gl_host), &gl_query(repo_on(Provider::GitLab))).and_then(|j| parse_gl(&j)));
+        let gh = s.spawn(|| graphql("gh", None, &gh_query(repo_on(Provider::GitHub), since)).and_then(|j| parse_gh(&j)));
+        let gl = s.spawn(|| graphql("glab", Some(&gl_host), &gl_query(repo_on(Provider::GitLab), since)).and_then(|j| parse_gl(&j)));
         (gh.join().unwrap_or_else(|_| Err("error".into())), gl.join().unwrap_or_else(|_| Err("error".into())))
     });
 
@@ -547,16 +621,34 @@ mod tests {
         assert_eq!(ago(1000, 1000 + 21 * 86_400), "hace 3 sem");
         assert_eq!(ago(1000, 1000 + 40 * 86_400), "hace 1 mes");
         assert_eq!(ago(1000, 1000 + 130 * 86_400), "hace 4 meses");
+        assert_eq!(ago(1000, 1000 + 400 * 86_400), "hace 1 año");
+        assert_eq!(ago(1000, 1000 + 3200 * 86_400), "hace 8 años");
     }
 
     #[test]
     fn queries() {
-        let q = gh_query(Some("Proskynete/cardumen"));
+        let q = gh_query(Some("Proskynete/cardumen"), None);
         assert!(q.contains("author:@me") && q.contains("review-requested:@me") && q.contains("repo:Proskynete/cardumen"));
-        assert!(!gh_query(Some("x\" injected")).contains("injected"));
-        assert!(!gh_query(None).contains("repo:"));
-        assert!(gl_query(Some("cmpc/qa")).contains("project(fullPath: \"cmpc/qa\")"));
-        assert!(!gl_query(None).contains("project(fullPath"));
+        assert!(!gh_query(Some("x\" injected"), None).contains("injected"));
+        assert!(!gh_query(None, None).contains("repo:") && !q.contains("updated:"));
+        assert!(gl_query(Some("cmpc/qa"), None).contains("project(fullPath: \"cmpc/qa\")"));
+        assert!(!gl_query(None, None).contains("project(fullPath") && !gl_query(None, None).contains("updatedAfter"));
+        // A date range filters every section of both providers.
+        assert_eq!(gh_query(Some("o/r"), Some("2026-11-15")).matches("updated:>=2026-11-15").count(), 3);
+        assert_eq!(gl_query(Some("g/p"), Some("2026-11-15")).matches("updatedAfter: \"2026-11-15T00:00:00Z\"").count(), 3);
+    }
+
+    #[test]
+    fn ranges() {
+        let now = parse_time("2026-12-15T21:00:00Z").unwrap();
+        assert_eq!(Range::Month.since(now).as_deref(), Some("2026-11-15"));
+        assert_eq!(Range::Week.since(now).as_deref(), Some("2026-12-08"));
+        assert_eq!(Range::Year.since(now).as_deref(), Some("2025-12-15"));
+        assert_eq!(Range::All.since(now), None);
+        assert_eq!(date(parse_time("2000-02-29T23:59:59Z").unwrap()), "2000-02-29");
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(Range::All.next(), Range::Week);
+        assert_eq!(Range::default(), Range::All);
         assert_eq!(gl_detail_query("g/p", "4x"), None);
     }
 
@@ -649,7 +741,7 @@ mod tests {
     #[ignore = "calls gh and glab over the network"]
     fn live_load() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let d = load(Some(here), &[here.to_path_buf()]);
+        let d = load(Some(here), &[here.to_path_buf()], Range::Month);
         eprintln!("repo {:?}, clones {:?}, errors {:?}", d.repo, d.clones, d.errors);
         for (sec, rows) in Section::ALL.iter().zip(&d.rows) {
             eprintln!("{}: {}", sec.title(), rows.len());

@@ -1,0 +1,40 @@
+# Configuración de Cardumen: ~/.config/cardumen/config.toml
+#
+# Todo es opcional. Cada línea comentada muestra el valor por defecto:
+# descomenta solo lo que quieras cambiar y reinicia Cardumen.
+# `scripts/bundle.sh --install` copia este archivo a ~/.config/cardumen/config.toml
+# si todavía no existe (nunca pisa uno que ya tengas).
+
+# Líneas que se guardan hacia atrás en cada panel.
+# scrollback = 10000
+
+# Tiburoncín y la información de tu Mac al abrir una pestaña nueva.
+# welcome = true
+
+# Nombre en la bienvenida. Por defecto, tu nombre completo en macOS.
+# user_name = "Tu Nombre"
+
+# Qué tecla Option manda Meta (Option+b/f/d para moverte por palabras en la shell).
+# "none", "left" o "right". La otra Option sigue escribiendo @, [, ~ y compañía.
+# meta_option = "none"
+
+# Ventana de contexto contra la que se mide cada sesión de Claude Code (panel y sidebar).
+# Sin esto: 200k, o 1M cuando una sesión pasa de 200k. Ponla si siempre usas 1M.
+# context_window = 1000000
+
+[font]
+# Fuente monoespaciada de la terminal. Si no está instalada, se usa Menlo.
+# family = "FiraCode Nerd Font Mono"
+# Tamaño en puntos (Cmd+= / Cmd+- lo cambian mientras corre; Cmd+0 vuelve a este).
+# size = 14.0
+
+[notify]
+# Aviso al teléfono con ntfy (https://ntfy.sh) cuando una sesión te espera.
+# Apagado mientras no haya url. Instala la app ntfy y suscríbete al mismo tema.
+# Los temas de ntfy.sh son públicos: usa un nombre largo y difícil de adivinar,
+# o tu propio servidor. El aviso lleva solo la pestaña y la herramienta, nunca el comando.
+# url = "https://ntfy.sh/un-tema-largo-y-dificil-de-adivinar"
+# Segundos que la sesión debe seguir esperando (con Cardumen sin foco) antes de avisar.
+# after = 60
+# Avisar también cuando una sesión termina su turno.
+# done = false

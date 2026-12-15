@@ -74,27 +74,9 @@ Para desarrollo: `cargo run --release`.
 
 ## Configuración
 
-Opcional, en `~/.config/cardumen/config.toml`:
+Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.example.toml) lista todas las opciones, comentadas y con su valor por defecto. `scripts/bundle.sh --install` la copia ahí la primera vez, si no tienes un archivo, y nunca pisa uno existente. Descomenta lo que quieras cambiar y reinicia Cardumen.
 
-```toml
-scrollback = 10000
-welcome = true                 # Tiburoncín + info del hardware al abrir
-# user_name = "Eduardo Álvarez" # por defecto, tu nombre en macOS
-meta_option = "none"           # "left" o "right": esa Option = Meta (Option+b/f/d en la shell); la otra sigue escribiendo @, [, ~…
-# context_window = 1000000     # ventana de contexto de tus sesiones; sin esto, 200k (o 1M al pasar de 200k)
-
-[font]
-family = "FiraCode Nerd Font Mono"
-size = 14.0
-
-# Aviso al teléfono cuando una sesión te espera (apagado si no hay url).
-[notify]
-# url = "https://ntfy.sh/un-tema-largo-y-dificil-de-adivinar"
-after = 60                     # segundos esperando antes de avisar (si Cardumen no tiene el foco)
-done = false                   # avisar también cuando una sesión termina
-```
-
-Para los avisos instala la app [ntfy](https://ntfy.sh) (gratis, sin cuenta) y suscríbete al mismo tema. Los temas de ntfy.sh son públicos: quien adivine el nombre puede leerlos, así que usa uno largo y aleatorio, o tu propio servidor ntfy. El aviso lleva solo el nombre de la pestaña y la herramienta que pide permiso (por ejemplo "Te espera: Bash"), nunca el comando.
+Para los avisos al teléfono (`[notify]`), instala la app [ntfy](https://ntfy.sh) (gratis, sin cuenta) y suscríbete al mismo tema que pongas en `url`. Los temas de ntfy.sh son públicos: quien adivine el nombre puede leerlos, así que usa uno largo y aleatorio, o tu propio servidor ntfy. El aviso lleva solo el nombre de la pestaña y la herramienta que pide permiso (por ejemplo "Te espera: Bash"), nunca el comando.
 
 ## Cómo está hecho
 

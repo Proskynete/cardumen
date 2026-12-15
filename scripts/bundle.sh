@@ -44,4 +44,11 @@ if [[ "${1:-}" == "--install" ]]; then
   rm -rf /Applications/Cardumen.app
   cp -R "$app" /Applications/Cardumen.app
   echo "installed /Applications/Cardumen.app"
+  # First install on this Mac: a config with every option commented out (never overwritten).
+  config="$HOME/.config/cardumen/config.toml"
+  if [[ ! -e "$config" ]]; then
+    mkdir -p "$(dirname "$config")"
+    cp config.example.toml "$config"
+    echo "created $config (every option commented out)"
+  fi
 fi
