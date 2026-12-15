@@ -29,7 +29,7 @@ use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersKeyState, ModifiersState, NamedKey, PhysicalKey};
@@ -83,6 +83,43 @@ const BLINK: Duration = Duration::from_millis(530);
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 /// Quiet time after a structural change before the session file is written.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// The pane area: the window minus the tab bar, sidebar, panel and gutters.
+fn content_rect(size: PhysicalSize<u32>, s: f32, sidebar: bool, panel: bool) -> Rect {
+    let (top, left) = (BAR_H * s, if sidebar { SIDEBAR_W * s } else { 0.0 } + GUTTER_W * s);
+    let panel = if panel { PANEL_W * s } else { 0.0 };
+    let w = size.width as f32 - left - panel - GUTTER_W * s;
+    Rect { x: left, y: top, w: w.max(1.0), h: (size.height as f32 - top - GUTTER_W * s).max(1.0) }
+}
+
+/// Terminal grid that fits pane rect `r` with cells of `cw` × `ch` physical px.
+fn grid_size(r: Rect, s: f32, cw: f32, ch: f32) -> WindowSize {
+    WindowSize {
+        num_cols: ((r.w - 2.0 * PAD * s) / cw).floor().max(2.0) as u16,
+        num_lines: ((r.h - (HEADER_H + PAD) * s) / ch).floor().max(1.0) as u16,
+        cell_width: cw as u16,
+        cell_height: ch as u16,
+    }
+}
+
+/// Environment for a pane's shell: how `cardumen-status` reaches this app and pane.
+fn pane_env(socket: &PathBuf, id: PaneId) -> Vec<(String, String)> {
+    vec![("CARDUMEN_SOCKET".to_string(), socket.to_string_lossy().into_owned()), ("CARDUMEN_PANE".to_string(), id.to_string())]
+}
+
+/// The welcome banner for a `cols`-wide pane.
+fn banner_text(window: &Window, config: &Config, family: &str, points: f32, cols: u16) -> String {
+    let display = window.current_monitor().map(|m| {
+        let s = m.size().to_logical::<u32>(m.scale_factor());
+        let hz = m.refresh_rate_millihertz().map_or(String::new(), |r| format!(", {} Hz", (r + 500) / 1000));
+        // winit falls back to "Monitor #<id>" when macOS gives no name; that adds nothing.
+        let name = m.name().filter(|n| !n.starts_with("Monitor #")).map_or(String::new(), |n| format!("{n} · "));
+        format!("{name}{}×{} @ {}x{hz}", s.width, s.height, m.scale_factor())
+    });
+    let font = format!("{family} ({points}pt)");
+    let info = welcome::SysInfo::read(config.user_name.as_deref(), &font, display);
+    welcome::banner(&info, cols as usize)
+}
 
 struct Pane {
     session: Session,
@@ -242,6 +279,8 @@ struct State {
     ctx_tx: std::sync::mpsc::Sender<context::Request>,
     /// Last seen structure (without directories) and when to save it.
     saved_shape: Option<session_file::Saved>,
+    /// Shells started before fonts loaded, waiting for `spawn_pane` to adopt them.
+    prespawned: HashMap<PaneId, Session>,
     /// Panes last reported on screen to the context worker.
     visible_sent: Vec<PaneId>,
     save_at: Option<Instant>,
@@ -278,12 +317,7 @@ impl State {
     }
 
     fn content_rect(&self) -> Rect {
-        let size = self.window.inner_size();
-        let s = self.scale();
-        // The gutter around the pane cards.
-        let (top, left) = (BAR_H * s, self.sidebar_w() + GUTTER_W * s);
-        let w = size.width as f32 - left - self.panel_w() - GUTTER_W * s;
-        Rect { x: left, y: top, w: w.max(1.0), h: (size.height as f32 - top - GUTTER_W * s).max(1.0) }
+        content_rect(self.window.inner_size(), self.scale(), self.sidebar, self.panel)
     }
 
     /// Something is drawn instead of the pane cards.
@@ -304,14 +338,7 @@ impl State {
     }
 
     fn grid_size(&self, r: Rect) -> WindowSize {
-        let s = self.scale();
-        let (cw, ch) = (self.fonts.cell_w, self.fonts.cell_h);
-        WindowSize {
-            num_cols: ((r.w - 2.0 * PAD * s) / cw).floor().max(2.0) as u16,
-            num_lines: ((r.h - (HEADER_H + PAD) * s) / ch).floor().max(1.0) as u16,
-            cell_width: cw as u16,
-            cell_height: ch as u16,
-        }
+        grid_size(r, self.scale(), self.fonts.cell_w, self.fonts.cell_h)
     }
 
     /// Terminal grid starts under the pane header.
@@ -356,25 +383,16 @@ impl State {
         let Some(rect) = self.tab_layout(self.tabs.active).0.into_iter().find(|(p, _)| *p == id).map(|(_, r)| r) else {
             return false;
         };
-        let size = self.grid_size(rect);
-        let banner = (banner && self.config.welcome).then(|| {
-            let monitor = self.window.current_monitor();
-            let display = monitor.map(|m| {
-                let s = m.size().to_logical::<u32>(m.scale_factor());
-                let hz = m.refresh_rate_millihertz().map_or(String::new(), |r| format!(", {} Hz", (r + 500) / 1000));
-                // winit falls back to "Monitor #<id>" when macOS gives no name; that adds nothing.
-                let name = m.name().filter(|n| !n.starts_with("Monitor #")).map_or(String::new(), |n| format!("{n} · "));
-                format!("{name}{}×{} @ {}x{hz}", s.width, s.height, m.scale_factor())
-            });
-            let font = format!("{} ({}pt)", self.fonts.family, self.font_points);
-            let info = welcome::SysInfo::read(self.config.user_name.as_deref(), &font, display);
-            welcome::banner(&info, size.num_cols as usize)
-        });
-        let env = vec![
-            ("CARDUMEN_SOCKET".to_string(), self.socket.to_string_lossy().into_owned()),
-            ("CARDUMEN_PANE".to_string(), id.to_string()),
-        ];
-        match Session::spawn(size, self.config.scrollback, Listener(self.proxy.clone(), id), banner, cwd, env) {
+        let (session, rect) = match self.prespawned.remove(&id) {
+            // Laid out with the last run's cell size: a zero rect makes relayout() resize it to the real one.
+            Some(session) => (Ok(session), Rect::default()),
+            None => {
+                let size = self.grid_size(rect);
+                let banner = (banner && self.config.welcome).then(|| banner_text(&self.window, &self.config, &self.fonts.family, self.font_points, size.num_cols));
+                (Session::spawn(size, self.config.scrollback, Listener(self.proxy.clone(), id), banner, cwd, pane_env(&self.socket, id)), rect)
+            }
+        };
+        match session {
             Ok(session) => {
                 self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, last_message: None, model: None, seen: true });
                 self.sync_panes();
@@ -2308,7 +2326,7 @@ impl State {
     /// (reading them is a syscall per pane).
     fn snapshot(&self, with_cwd: bool) -> session_file::Saved {
         let cwd = |id: PaneId| if with_cwd { self.panes.get(&id).and_then(|p| p.session.cwd()) } else { None };
-        session_file::capture(&self.tabs, cwd, self.sidebar, self.panel)
+        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), ..session_file::capture(&self.tabs, cwd, self.sidebar, self.panel) }
     }
 
     fn save_session(&self) {
@@ -2320,10 +2338,7 @@ impl State {
 
     /// Rebuild the saved tabs, one new shell per pane. False when there was
     /// nothing usable to restore.
-    fn restore_session(&mut self) -> bool {
-        let Some(saved) = session_file::path().and_then(|p| session_file::load(&p)) else { return false };
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let (tabs, panes) = session_file::rebuild(&saved, &mut self.next_id, home.as_deref());
+    fn restore_session(&mut self, saved: session_file::Saved, tabs: Tabs, panes: Vec<(PaneId, Option<PathBuf>)>) -> bool {
         if tabs.list.is_empty() {
             return false;
         }
@@ -2378,7 +2393,45 @@ impl ApplicationHandler<UserEvent> for App {
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // Without IME, macOS dead keys (´ + e) never compose into é.
         window.set_ime_allowed(true);
-        let fonts = Fonts::new(&self.config.font.family, self.config.font.size, window.scale_factor() as f32);
+        // Shells first: their dotfiles take longer than loading fonts and the GPU, so
+        // both run at once. Needs the cell size the last run saved; a first run or a
+        // font change spawns after fonts, in restore_session.
+        let scale = window.scale_factor() as f32;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut next_id = 0;
+        let restored = session_file::path().and_then(|p| session_file::load(&p)).map(|saved| {
+            let (tabs, panes) = session_file::rebuild(&saved, &mut next_id, home.as_deref());
+            (saved, tabs, panes)
+        });
+        let mut prespawned = HashMap::new();
+        if let Some((saved, tabs, panes)) = &restored {
+            if let Some([cw, ch]) = saved.cell {
+                let content = content_rect(window.inner_size(), scale, saved.sidebar, saved.panel);
+                let rects: HashMap<PaneId, Rect> = tabs
+                    .list
+                    .iter()
+                    .flat_map(|t| {
+                        let (mut panes, mut dividers) = (vec![], vec![]);
+                        t.root.layout(content, DIVIDER * scale, &mut panes, &mut dividers);
+                        panes
+                    })
+                    .collect();
+                let mut banner = self.config.welcome;
+                for (id, cwd) in panes {
+                    let Some(&rect) = rects.get(id) else { continue };
+                    let size = grid_size(rect, scale, cw, ch);
+                    let text = banner.then(|| banner_text(&window, &self.config, &self.config.font.family, self.config.font.size, size.num_cols));
+                    match Session::spawn(size, self.config.scrollback, Listener(self.proxy.clone(), *id), text, cwd.clone(), pane_env(&self.socket, *id)) {
+                        Ok(session) => {
+                            banner = false;
+                            prespawned.insert(*id, session);
+                        }
+                        Err(e) => eprintln!("cardumen: cannot start shell: {e}"),
+                    }
+                }
+            }
+        }
+        let fonts = Fonts::new(&self.config.font.family, self.config.font.size, scale);
         let renderer = Renderer::new(window.clone());
         let mut st = State {
             window,
@@ -2390,7 +2443,7 @@ impl ApplicationHandler<UserEvent> for App {
             font_points: self.config.font.size,
             panes: HashMap::new(),
             tabs: Tabs::default(),
-            next_id: 0,
+            next_id,
             tab_hits: vec![],
             mods: ModifiersState::empty(),
             window_focused: true,
@@ -2438,10 +2491,11 @@ impl ApplicationHandler<UserEvent> for App {
                 context::spawn(move |u| proxy.send_event(UserEvent::Context(u)).is_ok(), session::cwd_of)
             },
             saved_shape: None,
+            prespawned,
             visible_sent: vec![],
             save_at: None,
         };
-        if !st.restore_session() {
+        if !restored.is_some_and(|(saved, tabs, panes)| st.restore_session(saved, tabs, panes)) {
             st.new_tab();
         }
         if st.tabs.list.is_empty() {
@@ -3306,6 +3360,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_from_saved_cell_matches_live_layout() {
+        // What the early spawn computes from the saved cell size must equal what
+        // State::grid_size gives once fonts load with that same cell size.
+        let s = 2.0;
+        let content = content_rect(PhysicalSize::new(2640, 1640), s, true, false);
+        assert_eq!(content.x, (SIDEBAR_W + GUTTER_W) * s);
+        let g = grid_size(content, s, 16.0, 36.0);
+        assert_eq!(g.num_cols, ((content.w - 2.0 * PAD * s) / 16.0).floor() as u16);
+        assert_eq!(g.num_lines, ((content.h - (HEADER_H + PAD) * s) / 36.0).floor() as u16);
+        assert!(g.num_cols > 40 && g.num_lines > 10);
+        assert_eq!((g.cell_width, g.cell_height), (16, 36));
+    }
 
     #[test]
     fn dates_and_mix() {

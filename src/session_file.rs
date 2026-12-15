@@ -16,6 +16,10 @@ pub struct Saved {
     pub active: usize,
     pub sidebar: bool,
     pub panel: bool,
+    /// Cell size (physical px) the grids were laid out with, so a relaunch can start
+    /// the shells before fonts load. Absent in files from older versions.
+    #[serde(default)]
+    pub cell: Option<[f32; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -63,7 +67,7 @@ pub fn capture(tabs: &Tabs, cwd: impl Fn(PaneId) -> Option<PathBuf>, sidebar: bo
             root: node(&t.root, &cwd),
         })
         .collect();
-    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel }
+    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel, cell: None }
 }
 
 /// Build tabs with fresh pane ids taken from `next_id` (pre-incremented, like
@@ -188,6 +192,12 @@ mod tests {
     }
 
     #[test]
+    fn file_without_cell_size_still_loads() {
+        let old = r#"{"version":1,"tabs":[{"root":{"pane":{"cwd":null}}}],"active":0,"sidebar":true,"panel":true}"#;
+        assert_eq!(parse(old).unwrap().cell, None);
+    }
+
+    #[test]
     fn missing_dir_falls_back_to_home() {
         let home = Path::new("/home-for-test");
         assert_eq!(resolve_dir(Some("/no/such/dir/cardumen"), Some(home)), Some(home.into()));
@@ -212,6 +222,7 @@ mod tests {
             active: 9,
             sidebar: true,
             panel: false,
+            cell: None,
         };
         let mut next = 0;
         let (tabs, panes) = rebuild(&saved, &mut next, None);
@@ -227,7 +238,8 @@ mod tests {
     fn store_and_load() {
         let dir = std::env::temp_dir().join(format!("cardumen-session-test-{}", std::process::id()));
         let file = dir.join("session.json");
-        let saved = capture(&sample(), |_| None, true, false);
+        let mut saved = capture(&sample(), |_| None, true, false);
+        saved.cell = Some([9.0, 18.0]);
         store(&file, &saved).unwrap();
         assert_eq!(load(&file), Some(saved));
         assert!(!file.with_extension("json.tmp").exists());
