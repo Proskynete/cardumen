@@ -35,6 +35,8 @@ pub enum UserEvent {
     PrDetail(String, Result<crate::prs::Detail, String>),
     /// `worktree::ensure_remote` finished for this branch.
     PrCheckout(String, Result<std::path::PathBuf, String>),
+    /// A pane's waiting/done state started at this instant has lasted `[notify] after`.
+    NotifyDue(crate::layout::PaneId, std::time::Instant),
 }
 
 #[derive(Clone)]

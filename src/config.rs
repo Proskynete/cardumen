@@ -25,6 +25,27 @@ pub struct Config {
     /// Which Option key sends Meta (ESC + key) for shell word motions; the
     /// other one still types the layout's characters (`@`, `[`, …).
     pub meta_option: MetaOption,
+    /// Context window to measure sessions against; unset = 200k, or 1M once past 200k.
+    pub context_window: Option<u64>,
+    pub notify: NotifyConfig,
+}
+
+/// Phone pushes through an ntfy topic; off while `url` is unset.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NotifyConfig {
+    /// `https://ntfy.sh/<topic>` or a self-hosted ntfy topic URL.
+    pub url: Option<String>,
+    /// Seconds a session must keep waiting before the push.
+    pub after: u64,
+    /// Also push when a turn ends.
+    pub done: bool,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self { url: None, after: 60, done: false }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Default)]
@@ -38,7 +59,15 @@ pub enum MetaOption {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { font: FontConfig::default(), scrollback: 10_000, welcome: true, user_name: None, meta_option: MetaOption::None }
+        Self {
+            font: FontConfig::default(),
+            scrollback: 10_000,
+            welcome: true,
+            user_name: None,
+            meta_option: MetaOption::None,
+            context_window: None,
+            notify: NotifyConfig::default(),
+        }
     }
 }
 
@@ -88,6 +117,14 @@ mod tests {
     fn meta_option_sides() {
         assert_eq!(parse("meta_option = \"left\"").unwrap().meta_option, MetaOption::Left);
         assert!(parse("meta_option = \"both\"").is_err());
+    }
+
+    #[test]
+    fn notify_and_window() {
+        let c = parse("context_window = 1000000\n[notify]\nurl = \"https://ntfy.sh/x\"\ndone = true").unwrap();
+        assert_eq!(c.context_window, Some(1_000_000));
+        assert_eq!(c.notify, NotifyConfig { url: Some("https://ntfy.sh/x".into()), after: 60, done: true });
+        assert_eq!(parse("").unwrap().notify.url, None);
     }
 
     #[test]

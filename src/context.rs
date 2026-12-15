@@ -343,7 +343,7 @@ pub fn transcript_tail(path: &Path) -> Transcript {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     })()
     .unwrap_or_default();
-    Transcript { text: last_text_in(&tail), model: last_model_in(&tail) }
+    Transcript { text: last_text_in(&tail), model: last_model_in(&tail), context: last_context_in(&tail), generated: None }
 }
 
 #[derive(Default, PartialEq, Debug)]
@@ -351,6 +351,93 @@ pub struct Transcript {
     pub text: Option<String>,
     /// "Fable 5.1 · high": the last reply's model and effort.
     pub model: Option<String>,
+    /// Prompt size of the last reply: input + cache read + cache creation tokens.
+    pub context: Option<u64>,
+    /// Output tokens of every reply so far.
+    pub generated: Option<u64>,
+}
+
+/// Prompt size of the last assistant reply with real usage (placeholders carry zeros).
+pub fn last_context_in(jsonl: &str) -> Option<u64> {
+    jsonl.lines().rev().find_map(|line| {
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v["type"] != "assistant" {
+            return None;
+        }
+        let u = &v["message"]["usage"];
+        let n = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum::<u64>();
+        (n > 0).then_some(n)
+    })
+}
+
+/// Running sum of output tokens of one transcript, fed only the bytes added since the last call.
+#[derive(Default, Debug)]
+pub struct OutputSum {
+    offset: u64,
+    /// Replies already finished.
+    done: u64,
+    /// The reply being read: its id and output so far (every line of a reply repeats its usage).
+    current: Option<(String, u64)>,
+}
+
+impl OutputSum {
+    pub fn total(&self) -> u64 {
+        self.done + self.current.as_ref().map_or(0, |(_, n)| *n)
+    }
+
+    /// Feed complete JSONL lines.
+    pub fn feed(&mut self, lines: &str) {
+        for line in lines.lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            if v["type"] != "assistant" {
+                continue;
+            }
+            let (Some(id), Some(out)) = (v["message"]["id"].as_str(), v["message"]["usage"]["output_tokens"].as_u64()) else { continue };
+            match self.current.as_mut() {
+                Some((cur, n)) if cur == id => *n = out,
+                _ => {
+                    self.done += self.current.take().map_or(0, |(_, n)| n);
+                    self.current = Some((id.to_string(), out));
+                }
+            }
+        }
+    }
+
+    /// Read what `path` gained since the last call (from the start if it shrank).
+    pub fn update(&mut self, path: &Path) -> Option<u64> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if len < self.offset {
+            *self = OutputSum::default();
+        }
+        file.seek(SeekFrom::Start(self.offset)).ok()?;
+        let mut bytes = vec![];
+        file.take(len - self.offset).read_to_end(&mut bytes).ok()?;
+        // Only whole lines: a line still being written is read next time.
+        let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        self.feed(&String::from_utf8_lossy(&bytes[..end]));
+        self.offset += end as u64;
+        Some(self.total())
+    }
+}
+
+/// The context window to measure against: the configured one, else 200k, else 1M once past 200k.
+pub fn context_window(used: u64, configured: Option<u64>) -> u64 {
+    match configured {
+        Some(w) if w > 0 => w,
+        _ if used > 200_000 => 1_000_000,
+        _ => 200_000,
+    }
+}
+
+/// "950", "112k", "1M", "1.2M".
+pub fn tokens_short(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{}k", n / 1_000),
+        _ if n % 1_000_000 < 50_000 => format!("{}M", n / 1_000_000),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
 }
 
 pub fn last_model_in(jsonl: &str) -> Option<String> {
@@ -556,13 +643,15 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
     let mut repos: HashMap<PathBuf, RepoState> = HashMap::new();
     let mut urgent: Vec<PaneId> = vec![];
     let mut visible: Vec<PaneId> = vec![];
+    let mut sums: HashMap<PathBuf, OutputSum> = HashMap::new();
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Request::Panes(p)) => panes = p,
             Ok(Request::Refresh(id)) => urgent.push(id),
             Ok(Request::Visible(v)) => visible = v,
             Ok(Request::Transcript(id, path)) => {
-                let t = transcript_tail(&path);
+                let mut t = transcript_tail(&path);
+                t.generated = sums.entry(path.clone()).or_default().update(&path);
                 if t != Transcript::default() && !send(Update::Transcript(id, t)) {
                     return;
                 }
@@ -805,6 +894,39 @@ mod tests {
         assert_eq!(model_name("claude-opus-5-5"), "Opus 5.5");
         assert_eq!(model_name("claude-sonnet-5-5-20261001"), "Sonnet 5.5");
         assert_eq!(model_name("gpt-x"), "gpt-x");
+    }
+
+    #[test]
+    fn context_and_output_tokens() {
+        let reply = |id: &str, input: u64, read: u64, created: u64, out: u64| {
+            format!(r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"input_tokens":{input},"cache_read_input_tokens":{read},"cache_creation_input_tokens":{created},"output_tokens":{out}}}}}}}"#)
+        };
+        // Two lines of reply a (the second has the final count), then b, then a zero placeholder.
+        let jsonl = [reply("a", 2, 90_000, 8_000, 10), reply("a", 2, 90_000, 8_000, 300), r#"{"type":"user"}"#.to_string(), reply("b", 1, 99_000, 999, 50), reply("z", 0, 0, 0, 0)].join("\n");
+        assert_eq!(last_context_in(&jsonl), Some(100_000));
+        let mut sum = OutputSum::default();
+        sum.feed(&jsonl);
+        assert_eq!(sum.total(), 350);
+
+        // Incremental from a file: a half-written line waits; a rewrite starts over.
+        let path = std::env::temp_dir().join(format!("cardumen-sum-{}.jsonl", std::process::id()));
+        std::fs::write(&path, format!("{}\n{}", reply("a", 1, 1, 1, 40), &reply("b", 1, 1, 1, 7)[..20])).unwrap();
+        let mut sum = OutputSum::default();
+        assert_eq!(sum.update(&path), Some(40));
+        std::fs::write(&path, format!("{}\n{}\n", reply("a", 1, 1, 1, 40), reply("b", 1, 1, 1, 7))).unwrap();
+        assert_eq!(sum.update(&path), Some(47));
+        assert_eq!(sum.update(&path), Some(47), "nothing new, nothing added");
+        std::fs::write(&path, format!("{}\n", reply("c", 1, 1, 1, 5))).unwrap();
+        assert_eq!(sum.update(&path), Some(5));
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(context_window(150_000, None), 200_000);
+        assert_eq!(context_window(350_000, None), 1_000_000);
+        assert_eq!(context_window(10, Some(1_000_000)), 1_000_000);
+        assert_eq!(tokens_short(950), "950");
+        assert_eq!(tokens_short(112_400), "112k");
+        assert_eq!(tokens_short(1_000_000), "1M");
+        assert_eq!(tokens_short(1_250_000), "1.2M");
     }
 
 }
