@@ -421,7 +421,7 @@ pub fn run(program: &str, args: &[&str], dir: &Path, timeout: Duration) -> Resul
         .env("PATH", tool_path(std::env::var("PATH").ok().as_deref()))
         .current_dir(dir)
         .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_PROMPT", "1")
+        .env("GLAB_NO_PROMPT", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -444,8 +444,19 @@ pub fn run(program: &str, args: &[&str], dir: &Path, timeout: Duration) -> Resul
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("error").to_string())
+        Err(error_line(&String::from_utf8_lossy(&out.stderr)))
     }
+}
+
+/// The line of a failed command's stderr to show: the first one that is not
+/// blank or a deprecation warning, which would hide the real error.
+fn error_line(stderr: &str) -> String {
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.to_uppercase().starts_with("DEPRECATION WARNING"))
+        .unwrap_or("error")
+        .to_string()
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
@@ -650,6 +661,15 @@ mod tests {
         assert_eq!(parse_head("ref: refs/heads/feat/x\n"), Some("feat/x".into()));
         assert_eq!(parse_head("0a09939abcdef"), Some("0a09939".into()));
         assert_eq!(count_tasks("## 1\n- [x] 1.1 a\n  - [ ] 1.2 b\n- [X] c\ntext"), (2, 3));
+    }
+
+    #[test]
+    fn error_line_skips_deprecation_warnings() {
+        let stderr = "DEPRECATION WARNING: The environment variable NO_PROMPT has been deprecated.\n\nno open merge request\n";
+        assert_eq!(error_line(stderr), "no open merge request");
+        assert_eq!(error_line("  boom  \nmore"), "boom");
+        assert_eq!(error_line("DEPRECATION WARNING: x\n"), "error");
+        assert_eq!(error_line(""), "error");
     }
 
     #[test]
