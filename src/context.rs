@@ -449,12 +449,13 @@ pub fn run(program: &str, args: &[&str], dir: &Path, timeout: Duration) -> Resul
 }
 
 /// The line of a failed command's stderr to show: the first one that is not
-/// blank or a deprecation warning, which would hide the real error.
+/// blank, a deprecation warning, or glab's bare ` ERROR ` banner, any of which
+/// would hide the real error.
 fn error_line(stderr: &str) -> String {
     stderr
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.to_uppercase().starts_with("DEPRECATION WARNING"))
+        .find(|l| !l.is_empty() && *l != "ERROR" && !l.to_uppercase().starts_with("DEPRECATION WARNING"))
         .unwrap_or("error")
         .to_string()
 }
@@ -670,6 +671,8 @@ mod tests {
         assert_eq!(error_line("  boom  \nmore"), "boom");
         assert_eq!(error_line("DEPRECATION WARNING: x\n"), "error");
         assert_eq!(error_line(""), "error");
+        let glab = "          \n   ERROR  \n          \n  404 Not Found.                    \n";
+        assert_eq!(error_line(glab), "404 Not Found.");
     }
 
     #[test]
