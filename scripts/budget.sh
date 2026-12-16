@@ -88,7 +88,9 @@ surf_mb=$(echo "scale=1; $surf_max / 1024" | bc -l)
 
 # A hidden window has no frame to submit: memory must not grow while it waits
 # (it once leaked ~800 MB/s). Needs permission to control System Events.
-osascript -e "tell application \"System Events\" to set visible of (first process whose unix id is $pid) to false"
+if ! osascript -e "tell application \"System Events\" to set visible of (first process whose unix id is $pid) to false" 2>/dev/null; then
+  echo "· could not hide the window (allow your terminal to control System Events); 'oculta' is measured visible" >&2
+fi
 sleep 3
 read -r fp surf <<<"$(memory_kb)"
 hidden_mb=$(echo "scale=1; ($fp - $surf) / 1024" | bc -l)

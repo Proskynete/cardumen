@@ -13,10 +13,13 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 ## Qué hace
 
 - **Terminal rápida**: render por GPU (Metal vía wgpu), emulación VT completa (`alacritty_terminal`), Nerd Fonts, tu `zsh` tal cual (`.zshrc`, prompt y plugins). Copiar al seleccionar.
-- **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran y se cierran con `×`; paneles divididos que se anidan.
-- **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera* o está *lista*, y desde hace cuánto. Si una te espera mientras estás en otra app, el ícono del Dock rebota.
-- **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje, el PR/MR (GitHub con `gh`, GitLab con `glab`) y qué cambió en el código.
-- **Diff completo** de los cambios de la rama, con lista de archivos.
+- **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran (también desde el título del panel) y se cierran con `×`; paneles divididos que se anidan.
+- **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera* o está *lista*, desde hace cuánto y cuánto contexto lleva usado. Si una te espera mientras estás en otra app, el ícono del Dock rebota.
+- **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje (clic para verlo completo), el contexto usado y los tokens generados, el PR/MR y qué cambió en el código.
+- **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
+- **Diff completo con comentarios para Claude** (Cmd+G): eliges líneas, las comentas y Cardumen le manda todos los comentarios a la sesión de Claude como un solo prompt.
+- **Visor de archivos**: Cmd+clic en cualquier ruta, también `src/main.rs:120`, abre el archivo en esa línea, con números de línea y resaltado básico.
+- **Avisos al teléfono por Telegram**: si una sesión te espera y no estás en el Mac, te llega un mensaje con la pestaña y lo que Claude quiere hacer. Lo apruebas, lo rechazas o le contestas desde el mismo chat.
 - **Uso de Claude Code**: tokens, tareas, tiempo de agente, tokens por día, cuándo trabajas y desglose por modelo y proyecto, leído de los transcripts locales.
 
   ![Panel de uso de Claude Code](docs/uso.png)
@@ -25,10 +28,10 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 
 ## Liviana y privada
 
-- ~45 MB de memoria con varias sesiones abiertas, 0% de CPU en reposo (Apple M1, 8 GB).
-- `scripts/budget.sh` lo comprueba: abre Cardumen con 5 pestañas de prueba (sin tocar tu sesión) y falla si el primer frame pasa de 300 ms, la memoria de la app de 60 MB o la CPU en reposo de 0.5%, también con la ventana oculta. La memoria de la app no cuenta las imágenes de la ventana, que dependen de la pantalla (en Retina suman ~34 MB más); el script las muestra aparte.
-- Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab`, cada 2 minutos por rama, y, si los configuras, los avisos a tu bot de Telegram.
-- El trabajo pesado (git, transcripts) corre en threads aparte; el panel de uso lee 3.6 GB de transcripts la primera vez (~5 s) y después solo lo nuevo (~30 ms).
+- ~47 MB de memoria con 5 pestañas y 6 paneles, menos de 0.5% de CPU en reposo y el primer frame en ~250 ms (Apple M2). A eso se suman las imágenes de la ventana, que dependen de la pantalla: ~34 MB en una Retina.
+- `scripts/budget.sh` lo comprueba: abre Cardumen con 5 pestañas de prueba (sin tocar tu sesión) y falla si el primer frame pasa de 300 ms, la memoria de la app de 60 MB o la CPU en reposo de 0.5%, también con la ventana oculta. Las imágenes de la ventana las muestra aparte.
+- Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab` (cada 2 minutos por rama, y al abrir el dashboard) y, si los configuras, los avisos a tu bot de Telegram.
+- El trabajo pesado (git, transcripts, PRs) corre en threads aparte; el panel de uso lee 3.6 GB de transcripts la primera vez (~5 s) y después solo lo nuevo (~30 ms).
 
 ## Instalación
 
@@ -44,6 +47,8 @@ gh auth login                     # o: glab auth login
 ```
 
 `install-hooks.py` agrega hooks a `~/.claude/settings.json` (con respaldo, sin tocar los que ya tengas). Fuera de Cardumen no hacen nada.
+
+La primera instalación también crea `~/.config/cardumen/config.toml` con todas las opciones comentadas, y cada instalación, nueva o actualización, deja al lado `config.example.toml` con la lista completa y al día (ver [Configuración](#configuración)).
 
 Para desarrollo: `cargo run --release`.
 
@@ -63,7 +68,7 @@ Para desarrollo: `cargo run --release`.
 | Cmd+B | mostrar / ocultar el sidebar de sesiones |
 | Cmd+I | mostrar / ocultar el panel Resumen |
 | Cmd+G | ver el diff completo (clic elige líneas, c comenta, s envía los comentarios a Claude, v ver el archivo) |
-| Cmd+E | PRs/MRs de GitHub y GitLab: míos, por revisar, este repo (⏎ abre, y copia URL, c checkout en worktree) |
+| Cmd+E | PRs/MRs de GitHub y GitLab: míos, por revisar, este repo (clic o ⏎ abre, y copia URL, c checkout en worktree, f filtra por fecha, Tab cambia de sección) |
 | Cmd+F | buscar en el panel (Enter: anterior, Shift+Enter: siguiente, Esc cierra) |
 | Cmd+clic, Cmd+hover | abrir un link / previsualizar una imagen / ver un archivo (también `ruta:línea`) |
 | Cmd+U | panel de uso (Esc cierra) |
@@ -74,9 +79,26 @@ Para desarrollo: `cargo run --release`.
 
 ## Configuración
 
-Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.example.toml) lista todas las opciones, comentadas y con su valor por defecto. `scripts/bundle.sh --install` la copia ahí la primera vez, si no tienes un archivo, y nunca pisa uno existente. Descomenta lo que quieras cambiar y reinicia Cardumen.
+Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.example.toml) lista todas las opciones, comentadas y con su valor por defecto: fuente, scrollback, bienvenida, tecla Meta, ventana de contexto y avisos. `scripts/bundle.sh --install` la copia ahí la primera vez, si no tienes un archivo, y nunca pisa uno existente. En cada instalación, también al actualizar, deja la plantilla completa en `~/.config/cardumen/config.example.toml`, así las opciones nuevas quedan documentadas junto a tu archivo aunque sea antiguo. Descomenta lo que quieras cambiar y reinicia Cardumen.
 
-Los avisos al teléfono (`[notify]`) llegan por Telegram. El aviso lleva el nombre de la pestaña, la herramienta que pide permiso y la descripción que escribió Claude (por ejemplo "Te espera: Bash" / "Corre los tests"), nunca el comando. Trae botones **✅ Aprobar** y **❌ Rechazar**; escribir "ok", "sí", "yes" o "dale" también aprueba, y "no" rechaza. Cualquier otro texto se lo escribe a Claude en esa pestaña: si estaba esperando permiso, rechaza el pedido y tu texto pasa a ser la instrucción; si había terminado, es un prompt nuevo. Solo obedece a tu chat y solo actúa sobre el pedido que viste: si la pestaña ya espera otro, no escribe nada y te manda ese aviso al tiro. Después de que respondes desde Telegram, durante 30 minutos los avisos salen sin esperar `after`. Escucha respuestas durante 30 minutos después de cada aviso. Para activarlos, crea un bot con [@BotFather](https://t.me/BotFather) (`/newbot`) y escríbele un mensaje. Después abre `https://api.telegram.org/bot<TOKEN>/getUpdates` y copia el `chat.id`. Pon ambos en `telegram_token` y `telegram_chat`. El token es un secreto: deja el archivo solo para ti (`chmod 600 ~/.config/cardumen/config.toml`).
+### Avisos al teléfono (Telegram)
+
+Cuando una sesión te espera y Cardumen no está al frente, después de `after` segundos (60 por defecto) te llega un mensaje con la pestaña, la herramienta y la descripción que escribió Claude, por ejemplo "Te espera: Bash" / "Corre los tests". Nunca lleva el comando, que puede tener secretos.
+
+Desde el chat puedes:
+
+- tocar **✅ Aprobar** o **❌ Rechazar**, o escribir "ok", "sí", "yes" o "dale" para aprobar y "no" para rechazar;
+- escribir cualquier otra cosa: Cardumen se la pasa a Claude en esa pestaña. Si estaba esperando permiso, rechaza el pedido y tu texto pasa a ser la instrucción; si había terminado, es un prompt nuevo.
+
+Solo obedece a tu chat y solo actúa sobre el pedido que viste: si la pestaña ya espera otro, no escribe nada y te manda ese aviso al tiro. Revisa respuestas durante 30 minutos después de cada aviso, y mientras le estés contestando desde Telegram los avisos salen sin esperar `after`.
+
+Para activarlos:
+
+1. En Telegram, crea un bot con [@BotFather](https://t.me/BotFather) (`/newbot`) y escríbele cualquier mensaje.
+2. Abre `https://api.telegram.org/bot<TOKEN>/getUpdates` y copia el `chat.id`.
+3. Pon el token y el chat en `telegram_token` y `telegram_chat`, dentro de `[notify]`, y reinicia Cardumen.
+
+El token es un secreto: deja el archivo solo para ti (`chmod 600 ~/.config/cardumen/config.toml`). Si algo no llega, `~/Library/Logs/Cardumen/notify.log` registra cada paso (sin el token ni tus textos).
 
 ## Cómo está hecho
 

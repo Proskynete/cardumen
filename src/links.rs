@@ -37,6 +37,11 @@ const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 /// The image path covering char index `col` of `line` (as typed: maybe relative,
 /// `~/`, quoted or with backslash-escaped spaces), unescaped.
+/// Is `path` an image the hover preview shows (by extension)?
+pub fn is_image(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 pub fn image_path_at(line: &str, col: usize) -> Option<String> {
     path_at(line, col, &IMAGE_EXTS)
 }

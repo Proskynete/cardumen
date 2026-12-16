@@ -1,7 +1,7 @@
 # session-restore Specification
 
 ## Purpose
-TBD - created by archiving change session-restore. Update Purpose after archive.
+Reopen Cardumen where it was left: tabs, names, panes and folders.
 ## Requirements
 ### Requirement: Save the session
 The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions, each pane's working directory, the active tab, the focused pane of each tab, and whether the sidebar and the Resumen panel are visible. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback and window geometry SHALL NOT be saved.

@@ -7,7 +7,7 @@ The system SHALL read `~/.config/cardumen/config.toml` at startup when it exists
 - `meta_option = "none"`, `context_window` unset
 - `notify.telegram_token` and `notify.telegram_chat` unset, `notify.after = 60`, `notify.done = false`
 
-The repository SHALL include `config.example.toml`, which lists every key with its default, commented out, and a one-line explanation. Uncommenting any line SHALL give a valid config.
+The repository SHALL include `config.example.toml`, in English, which lists every key with its default, commented out, and a short explanation. Uncommenting any line SHALL give a valid config.
 
 #### Scenario: No config file
 - **WHEN** the file does not exist

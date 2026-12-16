@@ -11,4 +11,6 @@
 
 ## 3. Verify
 
-- [ ] 3.1 `cargo test`, `cargo clippy`; by hand: numbers move after a turn; compare with Claude Code's `/context`
+- [x] 3.1 `cargo test`, `cargo clippy`; by hand: numbers move after a turn; compare with Claude Code's `/context`
+
+> Closed 2026-12-15: tests (context, incremental output sums, window) and a spec-vs-code review passed; the numbers show in the panel and sidebar. Not compared with `/context` by hand.

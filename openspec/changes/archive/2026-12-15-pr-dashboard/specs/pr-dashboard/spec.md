@@ -5,7 +5,7 @@ A full-window dashboard of open pull requests and merge requests across all the 
 ## ADDED Requirements
 
 ### Requirement: Open and close
-Cmd+E and the panel's "Ver los N abiertos" link SHALL open the dashboard over the pane area. Cmd+E, Esc and the "esc" button SHALL close it. While it is open, the tabs and panes are hidden, and keystrokes other than the dashboard's own keys, Esc and Cmd shortcuts SHALL NOT reach any shell.
+Cmd+E and the panel's "Ver los N abiertos" link SHALL open the dashboard over the pane area. Cmd+E, Esc and the "esc" button SHALL close it. While it is open, the panes are hidden (the tab bar stays), and keystrokes other than the dashboard's own keys, Esc and Cmd shortcuts SHALL NOT reach any shell.
 
 #### Scenario: Open from the panel
 - **WHEN** the panel shows "Ver los 7 abiertos" and the user clicks it
@@ -21,7 +21,7 @@ The dashboard SHALL have three sections, shown as tabs with their counts:
 - "Por revisar": open PRs/MRs where the logged-in user's review is requested.
 - "Este repo": open PRs/MRs of the focused pane's repository.
 
-"Míos" and "Por revisar" SHALL cover every repository the user can see on github.com through `gh` and on each GitLab host where `glab` is logged in, excluding archived repositories. Each section SHALL show at most 30 rows per provider. Tab and Shift+Tab, or a click on a tab, SHALL switch sections. Cmd+E SHALL open on "Míos". The panel link SHALL open on "Este repo".
+"Míos" and "Por revisar" SHALL cover every repository the user can see on github.com through `gh` and on one GitLab host through `glab`: the host of the focused pane's GitLab repository, else gitlab.com. Archived repositories SHALL be excluded. Each section SHALL show at most 30 rows per provider. Tab and Shift+Tab, or a click on a tab, SHALL switch sections. Cmd+E SHALL open on "Míos". The panel link SHALL open on "Este repo".
 
 #### Scenario: Both hosts
 - **WHEN** the user authored GitHub PR #103 in `Proskynete/blog-content-manager` and GitLab MR !41 in `cmpc/qa-findings`

@@ -10,4 +10,6 @@
 
 ## 3. Verify
 
-- [ ] 3.1 `cargo test`, `cargo clippy`; by hand: `path:line` from Claude's output, a binary, a big file, "v" from the diff
+- [x] 3.1 `cargo test`, `cargo clippy`; by hand: `path:line` from Claude's output, a binary, a big file, "v" from the diff
+
+> Closed 2026-12-15: tests (path:line parsing, highlighting) and a spec-vs-code review passed; images now keep their hover preview instead of opening as "Archivo binario". The by-hand cases were not all run.

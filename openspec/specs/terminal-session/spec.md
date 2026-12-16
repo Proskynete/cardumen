@@ -1,7 +1,7 @@
 # terminal-session Specification
 
 ## Purpose
-TBD - created by archiving change terminal-core. Update Purpose after archive.
+Run the user's own login shell in a full VT terminal with keyboard, clipboard, selection, scrollback and resize.
 ## Requirements
 ### Requirement: Login shell in a PTY
 The system SHALL start the user's login shell (`$SHELL`, falling back to `/bin/zsh`) as a login shell inside a PTY, in the user's home directory, with `TERM=xterm-256color` and `COLORTERM=truecolor`.

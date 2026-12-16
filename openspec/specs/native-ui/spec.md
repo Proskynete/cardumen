@@ -1,7 +1,7 @@
 # native-ui Specification
 
 ## Purpose
-TBD - created by archiving change native-ui. Update Purpose after archive.
+Keep the interface around the terminals looking native to macOS: typography, shapes, sidebar rows and the Resumen panel.
 ## Requirements
 ### Requirement: Interface typography
 All interface text (tabs, sidebar, panel, pane headers) SHALL use the system font (SF Pro) with a size hierarchy: panel title 16 pt bold, row titles 13 pt semibold, body 12–12.5 pt, metadata 11–11.5 pt, uppercase group/section labels 11 pt semibold. Terminal text and file paths SHALL stay in the configured monospace font. Text that does not fit SHALL end in `…`.
