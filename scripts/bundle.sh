@@ -47,9 +47,14 @@ if [[ "${1:-}" == "--install" ]]; then
   echo "installed /Applications/Cardumen.app"
   # First install on this Mac: a config with every option commented out (never overwritten).
   config="$HOME/.config/cardumen/config.toml"
+  mkdir -p "$(dirname "$config")"
   if [[ ! -e "$config" ]]; then
-    mkdir -p "$(dirname "$config")"
     cp config.example.toml "$config"
+    chmod 600 "$config"
     echo "created $config (every option commented out)"
   fi
+  # Every install, new or update: the full commented reference next to the config,
+  # so options added since the config was created are always documented there.
+  cp config.example.toml "$(dirname "$config")/config.example.toml"
+  echo "updated $(dirname "$config")/config.example.toml (all options, for reference)"
 fi

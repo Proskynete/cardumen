@@ -6,6 +6,8 @@ Cardumen's options are spread between the README and the code, and on a new Mac 
 
 - New `config.example.toml` at the repo root. It lists every option with its default, commented out, and a short Spanish explanation of each.
 - `scripts/bundle.sh --install` copies it to `~/.config/cardumen/config.toml` when that file does not exist. It never overwrites an existing config.
+- Every install, new or an update, also refreshes `~/.config/cardumen/config.example.toml`, so options added later are documented next to an older config.
+- The template is in English, so it reads well on GitHub.
 - The README's configuration section points to the template instead of repeating it.
 - A test fails if the template stops parsing, or if an option exists in the code but not in the template.
 

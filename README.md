@@ -48,7 +48,7 @@ gh auth login                     # o: glab auth login
 
 `install-hooks.py` agrega hooks a `~/.claude/settings.json` (con respaldo, sin tocar los que ya tengas). Fuera de Cardumen no hacen nada.
 
-La primera instalación también crea `~/.config/cardumen/config.toml` con todas las opciones comentadas (ver [Configuración](#configuración)).
+La primera instalación también crea `~/.config/cardumen/config.toml` con todas las opciones comentadas, y cada instalación, nueva o actualización, deja al lado `config.example.toml` con la lista completa y al día (ver [Configuración](#configuración)).
 
 Para desarrollo: `cargo run --release`.
 
@@ -79,7 +79,7 @@ Para desarrollo: `cargo run --release`.
 
 ## Configuración
 
-Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.example.toml) lista todas las opciones, comentadas y con su valor por defecto: fuente, scrollback, bienvenida, tecla Meta, ventana de contexto y avisos. `scripts/bundle.sh --install` la copia ahí la primera vez, si no tienes un archivo, y nunca pisa uno existente. Descomenta lo que quieras cambiar y reinicia Cardumen.
+Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.example.toml) lista todas las opciones, comentadas y con su valor por defecto: fuente, scrollback, bienvenida, tecla Meta, ventana de contexto y avisos. `scripts/bundle.sh --install` la copia ahí la primera vez, si no tienes un archivo, y nunca pisa uno existente. En cada instalación, también al actualizar, deja la plantilla completa en `~/.config/cardumen/config.example.toml`, así las opciones nuevas quedan documentadas junto a tu archivo aunque sea antiguo. Descomenta lo que quieras cambiar y reinicia Cardumen.
 
 ### Avisos al teléfono (Telegram)
 
