@@ -3409,14 +3409,16 @@ impl ApplicationHandler<UserEvent> for App {
                 // Still in the same waiting/done state, and nobody is looking at Cardumen.
                 let Some(pane) = st.panes.get(&id) else { return };
                 let Some(state) = pane.claude.filter(|c| c.since == since) else { return };
-                let Some(url) = st.config.notify.url.clone() else { return };
+                if !notify::enabled(&st.config.notify) {
+                    return;
+                }
                 if st.window_focused {
                     return;
                 }
                 let waiting = state.claude == status::Claude::Waiting;
                 let tab = st.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| st.tab_title(i)).unwrap_or_else(|| st.pane_label(id));
                 let (title, body) = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None });
-                notify::send(url, title, body, waiting);
+                notify::send(&st.config.notify, title, body, waiting);
                 return;
             }
             UserEvent::PrCheckout(branch, result) => {
@@ -3477,7 +3479,7 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(status::Claude::Done) => notify.done,
                         _ => false,
                     };
-                    if wanted && notify.url.is_some() {
+                    if wanted && notify::enabled(notify) {
                         let (proxy, after) = (st.proxy.clone(), Duration::from_secs(notify.after));
                         let _ = std::thread::Builder::new().name("notify-due".into()).spawn(move || {
                             std::thread::sleep(after);
