@@ -5,7 +5,7 @@ The system SHALL read `~/.config/cardumen/config.toml` at startup when it exists
 - `font.family = "FiraCode Nerd Font Mono"`, `font.size = 14.0`
 - `scrollback = 10000`, `welcome = true`, `user_name = <macOS full name>`
 - `meta_option = "none"`, `context_window` unset
-- `notify.url` unset, `notify.after = 60`, `notify.done = false`
+- `notify.telegram_token` and `notify.telegram_chat` unset, `notify.after = 60`, `notify.done = false`
 
 The repository SHALL include `config.example.toml`, which lists every key with its default, commented out, and a one-line explanation. Uncommenting any line SHALL give a valid config.
 

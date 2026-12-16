@@ -29,22 +29,14 @@
 # size = 14.0
 
 [notify]
-# Aviso al teléfono cuando una sesión te espera, por Telegram y/o ntfy.
-# Apagado mientras no configures ninguno; si configuras los dos, llega a ambos.
+# Aviso a Telegram cuando una sesión te espera. Apagado mientras falte el token o el chat.
 # El aviso lleva solo la pestaña y la herramienta, nunca el comando.
-#
-# Telegram (lo más confiable en iPhone):
 #   1. En Telegram, habla con @BotFather, envía /newbot y copia el token que te da.
 #   2. Escríbele cualquier mensaje a tu bot nuevo.
 #   3. Abre https://api.telegram.org/bot<TOKEN>/getUpdates y copia "chat":{"id": ...}.
 # El token es un secreto: no subas este archivo a ningún repo (chmod 600).
 # telegram_token = "123456789:AAE-tu-token"
 # telegram_chat = "123456789"
-#
-# ntfy (https://ntfy.sh): instala la app y suscríbete al mismo tema.
-# Los temas de ntfy.sh son públicos: usa un nombre largo y difícil de adivinar,
-# o tu propio servidor.
-# url = "https://ntfy.sh/un-tema-largo-y-dificil-de-adivinar"
 # Segundos que la sesión debe seguir esperando (con Cardumen sin foco) antes de avisar.
 # after = 60
 # Avisar también cuando una sesión termina su turno.

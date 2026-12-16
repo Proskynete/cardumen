@@ -30,12 +30,10 @@ pub struct Config {
     pub notify: NotifyConfig,
 }
 
-/// Phone pushes through an ntfy topic and/or a Telegram bot; off while neither is set.
+/// Phone pushes through a Telegram bot; off while the bot and chat are unset.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NotifyConfig {
-    /// `https://ntfy.sh/<topic>` or a self-hosted ntfy topic URL.
-    pub url: Option<String>,
     /// Telegram bot token from @BotFather (`123456:ABC…`).
     pub telegram_token: Option<String>,
     /// Telegram chat id the bot writes to (your user id, or a group's negative id).
@@ -48,7 +46,7 @@ pub struct NotifyConfig {
 
 impl Default for NotifyConfig {
     fn default() -> Self {
-        Self { url: None, telegram_token: None, telegram_chat: None, after: 60, done: false }
+        Self { telegram_token: None, telegram_chat: None, after: 60, done: false }
     }
 }
 
@@ -125,10 +123,10 @@ mod tests {
 
     #[test]
     fn notify_and_window() {
-        let c = parse("context_window = 1000000\n[notify]\nurl = \"https://ntfy.sh/x\"\ndone = true").unwrap();
+        let c = parse("context_window = 1000000\n[notify]\ntelegram_chat = \"42\"\ndone = true").unwrap();
         assert_eq!(c.context_window, Some(1_000_000));
-        assert_eq!(c.notify, NotifyConfig { url: Some("https://ntfy.sh/x".into()), after: 60, done: true, ..NotifyConfig::default() });
-        assert_eq!(parse("").unwrap().notify.url, None);
+        assert_eq!(c.notify, NotifyConfig { telegram_chat: Some("42".into()), after: 60, done: true, ..NotifyConfig::default() });
+        assert_eq!(parse("").unwrap().notify.telegram_token, None);
     }
 
     /// `config.example.toml` documents every option and stays valid when uncommented.
@@ -145,15 +143,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let c = parse(&uncommented).unwrap();
-        assert_eq!(c.notify.url.as_deref(), Some("https://ntfy.sh/un-tema-largo-y-dificil-de-adivinar"));
+        assert_eq!(c.notify.telegram_chat.as_deref(), Some("123456789"));
         assert_eq!(c.context_window, Some(1_000_000));
         // Every field must be in the template: add it there when adding it here.
-        let fields = ["scrollback", "welcome", "user_name", "meta_option", "context_window", "[font]", "family", "size", "[notify]", "url", "telegram_token", "telegram_chat", "after", "done"];
+        let fields = ["scrollback", "welcome", "user_name", "meta_option", "context_window", "[font]", "family", "size", "[notify]", "telegram_token", "telegram_chat", "after", "done"];
         for f in fields {
             let key = if f.starts_with('[') { f.to_string() } else { format!("# {f} = ") };
             assert!(template.contains(&key), "{f} missing from config.example.toml");
         }
-        let Config { font: FontConfig { family: _, size: _ }, scrollback: _, welcome: _, user_name: _, meta_option: _, context_window: _, notify: NotifyConfig { url: _, telegram_token: _, telegram_chat: _, after: _, done: _ } } = Config::default();
+        let Config { font: FontConfig { family: _, size: _ }, scrollback: _, welcome: _, user_name: _, meta_option: _, context_window: _, notify: NotifyConfig { telegram_token: _, telegram_chat: _, after: _, done: _ } } = Config::default();
         // Everything commented out behaves like having no file.
         assert_eq!(parse(template).unwrap(), Config::default());
     }

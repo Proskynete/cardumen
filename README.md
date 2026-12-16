@@ -76,10 +76,7 @@ Para desarrollo: `cargo run --release`.
 
 Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.example.toml) lista todas las opciones, comentadas y con su valor por defecto. `scripts/bundle.sh --install` la copia ahí la primera vez, si no tienes un archivo, y nunca pisa uno existente. Descomenta lo que quieras cambiar y reinicia Cardumen.
 
-Los avisos al teléfono (`[notify]`) pueden ir por Telegram, por ntfy o por ambos. El aviso lleva solo el nombre de la pestaña y la herramienta que pide permiso (por ejemplo "Te espera: Bash"), nunca el comando.
-
-- **Telegram** (lo más confiable en iPhone): crea un bot con [@BotFather](https://t.me/BotFather) (`/newbot`) y escríbele un mensaje. Después abre `https://api.telegram.org/bot<TOKEN>/getUpdates` y copia el `chat.id`. Pon ambos en `telegram_token` y `telegram_chat`. El token es un secreto: deja el archivo solo para ti (`chmod 600 ~/.config/cardumen/config.toml`).
-- **ntfy**: instala la app [ntfy](https://ntfy.sh) (gratis, sin cuenta) y suscríbete al mismo tema que pongas en `url`. Los temas de ntfy.sh son públicos: quien adivine el nombre puede leerlos, así que usa uno largo y aleatorio, o tu propio servidor ntfy.
+Los avisos al teléfono (`[notify]`) llegan por Telegram. El aviso lleva solo el nombre de la pestaña y la herramienta que pide permiso (por ejemplo "Te espera: Bash"), nunca el comando. Para activarlos, crea un bot con [@BotFather](https://t.me/BotFather) (`/newbot`) y escríbele un mensaje. Después abre `https://api.telegram.org/bot<TOKEN>/getUpdates` y copia el `chat.id`. Pon ambos en `telegram_token` y `telegram_chat`. El token es un secreto: deja el archivo solo para ti (`chmod 600 ~/.config/cardumen/config.toml`).
 
 ## Cómo está hecho
 

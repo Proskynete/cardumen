@@ -1,12 +1,12 @@
 ## Why
 
-When a session needs me (a permission request), the Dock bounces, but only if I'm at the Mac. Away from it, sessions sit waiting. A push to the phone fixes that with one HTTP request. It can go through ntfy (free without sign-up on ntfy.sh, or self-hosted) or a Telegram bot, which delivers more reliably on iPhone.
+When a session needs me (a permission request), the Dock bounces, but only if I'm at the Mac. Away from it, sessions sit waiting. A Telegram message to the phone fixes that with one HTTP request, through a bot that is free to create.
 
 ## What Changes
 
-- New optional `[notify]` config: `url` (an ntfy topic URL), `telegram_token` and `telegram_chat` (a Telegram bot and the chat it writes to), `after` (seconds a session must keep waiting before the push, default 60), and `done` (also push when a turn ends, default false).
-- When a pane starts waiting, a timer starts. If the pane is still waiting after `after` seconds and the Cardumen window is not focused, Cardumen sends one push with the tab name and the tool asked for. The tool's argument is not sent, because commands can carry secrets.
-- Off unless `url` or the Telegram pair is set. No other network traffic.
+- New optional `[notify]` config: `telegram_token` and `telegram_chat` (a Telegram bot and the chat it writes to), `after` (seconds a session must keep waiting before the push, default 60), and `done` (also push when a turn ends, default false).
+- When a pane starts waiting, a timer starts. If the pane is still waiting after `after` seconds and the Cardumen window is not focused, Cardumen sends one message with the tab name and the tool asked for. The tool's argument is not sent, because commands can carry secrets.
+- Off unless the bot and the chat are set. No other network traffic.
 
 ## Capabilities
 
