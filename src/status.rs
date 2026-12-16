@@ -36,6 +36,8 @@ pub fn transition(event: &str) -> Option<Option<Claude>> {
 pub struct Hook {
     /// Permission request summary, e.g. "Bash · git push".
     pub ask: Option<String>,
+    /// Claude's description of the call, or the file it touches (for the phone push).
+    pub about: Option<String>,
     pub transcript: Option<PathBuf>,
     /// SessionStart: only fills in a missing state (see `transition`).
     pub start: bool,
@@ -50,6 +52,7 @@ pub fn parse(line: &str) -> Option<(PaneId, Option<Claude>, Hook)> {
     let json: Option<serde_json::Value> = parts.next().and_then(|j| serde_json::from_str(j).ok());
     let mut hook = json.map_or_else(Hook::default, |v| Hook {
         ask: (state == Some(Claude::Waiting)).then(|| crate::context::permission_summary(&v)).flatten(),
+        about: (state == Some(Claude::Waiting)).then(|| crate::notify::about(&v)).flatten(),
         transcript: v["transcript_path"].as_str().map(PathBuf::from),
         start: false,
     });
@@ -134,7 +137,7 @@ mod tests {
         assert_eq!(parse("1 end"), Some((1, None, none.clone())));
         assert_eq!(parse("1 start"), Some((1, Some(Claude::Done), Hook { start: true, ..none })));
         let (_, _, hook) = parse(r#"4 waiting {"transcript_path":"/t.jsonl","tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
-        assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), transcript: Some("/t.jsonl".into()), start: false });
+        assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), about: None, transcript: Some("/t.jsonl".into()), start: false });
         let (_, _, hook) = parse(r#"4 stop {"transcript_path":"/t.jsonl"}"#).unwrap();
         assert_eq!(hook.ask, None);
         assert_eq!(parse("1 dance"), None);

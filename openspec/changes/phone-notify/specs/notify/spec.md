@@ -16,11 +16,13 @@ Pushes SHALL be off unless both `telegram_token` (a bot token, `<digits>:<letter
 - **THEN** no network request is made
 
 ### Requirement: Push when a session waits
-When a pane's Claude session changes to waiting, the system SHALL wait `after` seconds. If the same pane is still in that same waiting state and the Cardumen window is not focused, the system SHALL send one Telegram `sendMessage` with the title "Cardumen · <tab name>" and the body "Te espera: <tool>" on two lines (only the tool name, never its arguments). The bot token SHALL NOT appear in any process's command-line arguments. With `done` enabled, a turn that ends while the window is not focused SHALL push "Lista" after the same delay if the pane is still done. A session SHALL get at most one push per waiting or done state. The request SHALL run off the UI thread with a 10-second timeout, and failures SHALL be ignored.
+When a pane's Claude session changes to waiting, the system SHALL wait `after` seconds. If the same pane is still in that same waiting state and the Cardumen window is not focused, the system SHALL send one Telegram `sendMessage` with the title "Cardumen · <tab name>", the line "Te espera: <tool>", and a short description: the `description` Claude Code gives for the tool call when there is one, else the name of the file it touches. The command and other arguments SHALL never be sent. A waiting push SHALL carry the buttons "✅ Aprobar" and "❌ Rechazar". The bot token SHALL NOT appear in any process's command-line arguments. With `done` enabled, a turn that ends while the window is not focused SHALL push "Lista" after the same delay if the pane is still done. A session SHALL get at most one push per waiting or done state. The request SHALL run off the UI thread with a 10-second timeout, and failures SHALL be ignored.
+
+The delay SHALL run even while macOS would put a background Cardumen to sleep: the bundle SHALL opt out of App Nap.
 
 #### Scenario: Away from the Mac
-- **WHEN** the bot is configured, `after = 60`, and session "api" asks permission for Bash while Cardumen is in the background
-- **THEN** after 60 seconds the phone gets "Cardumen · api" / "Te espera: Bash" in Telegram
+- **WHEN** the bot is configured, `after = 60`, and session "api" asks permission for Bash with the description "Corre los tests" and the command `TOKEN=abc npm test`, while Cardumen is in the background
+- **THEN** after 60 seconds the phone gets "Cardumen · api" / "Te espera: Bash" / "Corre los tests" with the two buttons, and nothing from the command
 
 #### Scenario: Answered in time
 - **WHEN** the user approves the request 20 seconds after it appeared
@@ -29,3 +31,26 @@ When a pane's Claude session changes to waiting, the system SHALL wait `after` s
 #### Scenario: At the Mac
 - **WHEN** the Cardumen window is focused when the delay ends
 - **THEN** no push is sent
+
+### Requirement: Reply from Telegram
+For 30 minutes after each push, the system SHALL read the bot's updates (Telegram `getUpdates`, long polling) and act on those that come from the configured chat and were sent after the polling started. Updates from any other chat SHALL be ignored. Outside that window no request SHALL be made.
+- "✅ Aprobar" SHALL choose the first option of Claude Code's permission prompt in that pane, and "❌ Rechazar" SHALL press Esc. Both SHALL act only while the pane is still in the same waiting state the push was sent for. Otherwise the button SHALL answer "Ya no está esperando" and do nothing.
+- A text message SHALL go to the pane of the push it replies to, or of the last push when it replies to none. While that pane is waiting, the system SHALL reject the request (Esc) and then type the text as Claude's instruction. Otherwise it SHALL type the text as a new prompt. The text SHALL be pasted (bracketed when the program asks for it) and followed by Enter.
+- Every action SHALL be confirmed in the chat ("Aprobado", "Rechazado", "Enviado a <tab name>"), and the buttons of a used push SHALL be removed.
+- Texts starting with "/" SHALL be ignored. The bot token and the texts SHALL NOT be written to logs.
+
+#### Scenario: Approve from the phone
+- **WHEN** the push for "api" waiting on Bash arrives and the user taps "✅ Aprobar" while "api" is still waiting
+- **THEN** Claude Code in "api" runs the command, and the chat shows "Aprobado"
+
+#### Scenario: Answer with text
+- **WHEN** the user replies "usa pnpm en vez de npm" to that push
+- **THEN** the request is rejected, "usa pnpm en vez de npm" is sent to Claude in "api", and the chat shows "Enviado a api"
+
+#### Scenario: Stale button
+- **WHEN** the user already approved on the Mac and then taps "✅ Aprobar"
+- **THEN** nothing is typed and the chat shows "Ya no está esperando"
+
+#### Scenario: Someone else writes to the bot
+- **WHEN** a message reaches the bot from a chat other than `telegram_chat`
+- **THEN** it is ignored

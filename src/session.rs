@@ -37,6 +37,12 @@ pub enum UserEvent {
     PrCheckout(String, Result<std::path::PathBuf, String>),
     /// A pane's waiting/done state started at this instant has lasted `[notify] after`.
     NotifyDue(crate::layout::PaneId, std::time::Instant),
+    /// The push for (pane, state) went out as this Telegram message id.
+    NotifySent(crate::layout::PaneId, std::time::Instant, i64),
+    /// A button or text from the Telegram chat.
+    NotifyReply(crate::notify::Incoming),
+    /// Type this text into the pane (after the Esc that rejected a request).
+    RemoteType(crate::layout::PaneId, String),
 }
 
 #[derive(Clone)]

@@ -1,22 +1,55 @@
-//! Phone pushes (`[notify]` in the config) through a Telegram bot: one `curl`
-//! per waiting or finished session, off the UI thread. Never sends a tool's arguments.
+//! Phone pushes (`[notify]` in the config) through a Telegram bot, and the
+//! replies to them. Every Bot API call is one `curl` off the UI thread, with its
+//! options on stdin so the token never shows in the process list. Never sends a
+//! tool's arguments; never logs the token or the user's texts.
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use winit::event_loop::EventLoopProxy;
 
 use crate::config::NotifyConfig;
+use crate::layout::PaneId;
+use crate::session::UserEvent;
 
-/// Title and body of the push for a session in tab `tab`. `ask` is the panel's
-/// "Tool · argument" line while waiting; `None` means the turn ended.
-pub fn message(tab: &str, ask: Option<&str>) -> (String, String) {
-    let title = format!("Cardumen · {tab}");
-    let body = match ask {
+/// How long replies are read after the last push.
+const LISTEN: Duration = Duration::from_secs(30 * 60);
+/// Long-poll wait of each `getUpdates`, in seconds.
+const POLL_WAIT: u64 = 25;
+
+/// The text of the push for a session in tab `tab`. `ask` is the panel's
+/// "Tool · argument" line while waiting (`None`: the turn ended); `about` is
+/// Claude's description of the call or the file it touches. The argument is dropped.
+pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
+    let mut text = match ask {
         Some(a) => {
             let tool = a.split(" · ").next().unwrap_or("").trim();
-            if tool.is_empty() { "Te espera".to_string() } else { format!("Te espera: {tool}") }
+            let line = if tool.is_empty() { "Te espera".to_string() } else { format!("Te espera: {tool}") };
+            format!("⏳ Cardumen · {tab}\n{line}")
         }
-        None => "Lista".to_string(),
+        None => format!("✅ Cardumen · {tab}\nLista"),
     };
-    (title, body)
+    if let Some(about) = about.map(str::trim).filter(|a| !a.is_empty()) {
+        text.push('\n');
+        text.push_str(about);
+    }
+    text.push_str("\n\nResponde a este mensaje para escribirle a Claude.");
+    text
+}
+
+/// What the push says the call is about: Claude's `description`, else the file name.
+pub fn about(hook: &Value) -> Option<String> {
+    let input = &hook["tool_input"];
+    let short = |s: &str| -> String { s.lines().next().unwrap_or("").chars().take(140).collect() };
+    if let Some(d) = input["description"].as_str().map(str::trim).filter(|d| !d.is_empty()) {
+        return Some(short(d));
+    }
+    let path = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str())?;
+    let name = std::path::Path::new(path).file_name()?.to_string_lossy().into_owned();
+    Some(format!("Archivo: {}", short(&name)))
 }
 
 /// A Telegram bot token as @BotFather gives it: `<digits>:<letters, digits, _ or ->`.
@@ -34,16 +67,35 @@ pub fn valid_chat(c: &str) -> bool {
 }
 
 /// The Telegram bot and chat, when both are set and well formed.
-fn telegram(cfg: &NotifyConfig) -> Option<(String, String)> {
+#[derive(Clone, PartialEq, Debug)]
+pub struct Bot {
+    token: String,
+    chat: String,
+}
+
+fn bot(cfg: &NotifyConfig) -> Option<Bot> {
     let token = cfg.telegram_token.as_deref().map(str::trim).filter(|t| valid_token(t))?;
     let chat = cfg.telegram_chat.as_deref().map(str::trim).filter(|c| valid_chat(c))?;
-    Some((token.to_string(), chat.to_string()))
+    Some(Bot { token: token.to_string(), chat: chat.to_string() })
 }
 
 /// Is the Telegram bot configured?
 pub fn enabled(cfg: &NotifyConfig) -> bool {
-    telegram(cfg).is_some()
+    bot(cfg).is_some()
 }
+
+/// Append one line to `~/Library/Logs/Cardumen/notify.log` (never the token or texts).
+pub fn log(line: &str) {
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let dir = std::path::PathBuf::from(home).join("Library/Logs/Cardumen");
+    let _ = std::fs::create_dir_all(&dir);
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("notify.log")) {
+        let _ = writeln!(f, "{when} {line}");
+    }
+}
+
+// ---------------------------------------------------------------- Bot API
 
 /// A value inside double quotes of a curl config file.
 fn quoted(s: &str) -> String {
@@ -63,37 +115,201 @@ fn quoted(s: &str) -> String {
     out
 }
 
-/// curl options for Telegram's `sendMessage`, read from stdin (`--config -`) so the
-/// token, which is part of the URL, never shows in the process list.
-fn telegram_config(token: &str, chat: &str, title: &str, body: &str) -> String {
-    let url = format!("https://api.telegram.org/bot{token}/sendMessage");
-    let text = format!("{title}\n{body}");
-    format!(
-        "silent\nshow-error\nfail\nmax-time = 10\noutput = \"/dev/null\"\nurl = {}\ndata-urlencode = {}\ndata-urlencode = {}\n",
-        quoted(&url),
-        quoted(&format!("chat_id={chat}")),
-        quoted(&format!("text={text}")),
-    )
+/// curl options for Bot API `method` with form `params`, read from stdin
+/// (`--config -`) so the token, which is part of the URL, never shows in `ps`.
+fn api_config(token: &str, method: &str, params: &[(&str, String)], max_time: u64) -> String {
+    let mut c = format!("silent\nshow-error\nmax-time = {max_time}\nurl = {}\n", quoted(&format!("https://api.telegram.org/bot{token}/{method}")));
+    for (k, v) in params {
+        c.push_str(&format!("data-urlencode = {}\n", quoted(&format!("{k}={v}"))));
+    }
+    c
 }
 
-/// Run `curl` with `args`, writing `stdin` to it; failures are ignored.
-fn curl(args: &[&str], stdin: &str) {
-    let child = Command::new("curl").args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    if let Ok(mut child) = child {
-        if let Some(mut pipe) = child.stdin.take() {
-            let _ = pipe.write_all(stdin.as_bytes());
-        }
-        let _ = child.wait();
+/// Call `method`: Telegram's `result`, or why it failed (without the token).
+fn call(bot: &Bot, method: &str, params: &[(&str, String)], max_time: u64) -> Result<Value, String> {
+    let mut child = Command::new("curl")
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl no arrancó: {e}"))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(api_config(&bot.token, method, params, max_time).as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("curl {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    answer(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Telegram's `result`, or its error description.
+fn answer(body: &str) -> Result<Value, String> {
+    match serde_json::from_str::<Value>(body) {
+        Ok(v) if v["ok"] == true => Ok(v["result"].clone()),
+        Ok(v) => Err(format!("rechazado: {} {}", v["error_code"], v["description"].as_str().unwrap_or(""))),
+        Err(_) => Err(format!("respuesta inesperada: {}", body.chars().take(120).collect::<String>())),
     }
 }
 
-/// Send the push to the Telegram chat, in its own thread.
-pub fn send(cfg: &NotifyConfig, title: String, body: String, waiting: bool) {
-    let Some((token, chat)) = telegram(cfg) else { return };
+/// Run `method` in its own thread; failures go to the log.
+fn spawn_call(bot: Bot, method: &'static str, params: Vec<(&'static str, String)>) {
     let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
-        let icon = if waiting { "⏳" } else { "✅" };
-        curl(&["--config", "-"], &telegram_config(&token, &chat, &format!("{icon} {title}"), &body));
+        if let Err(e) = call(&bot, method, &params, 10) {
+            log(&format!("{method}: {e}"));
+        }
     });
+}
+
+// ---------------------------------------------------------------- pushes
+
+/// Send the push for pane `pane` (in state `since`); `buttons` adds Aprobar/Rechazar.
+/// The message id comes back as `UserEvent::NotifySent`, and replies are read for a while.
+pub fn send(cfg: &NotifyConfig, proxy: EventLoopProxy<UserEvent>, pane: PaneId, since: Instant, text: String, buttons: bool) {
+    let Some(bot) = bot(cfg) else { return };
+    let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
+        let mut params = vec![("chat_id", bot.chat.clone()), ("text", text)];
+        if buttons {
+            params.push(("reply_markup", keyboard().to_string()));
+        }
+        match call(&bot, "sendMessage", &params, 10) {
+            Ok(msg) => {
+                log("telegram: ok");
+                if let Some(id) = msg["message_id"].as_i64() {
+                    let _ = proxy.send_event(UserEvent::NotifySent(pane, since, id));
+                }
+                listen(bot, proxy);
+            }
+            Err(e) => log(&format!("telegram: {e}")),
+        }
+    });
+}
+
+fn keyboard() -> Value {
+    json!({ "inline_keyboard": [[
+        { "text": "✅ Aprobar", "callback_data": "a" },
+        { "text": "❌ Rechazar", "callback_data": "r" },
+    ]] })
+}
+
+/// Tell the chat what was done: a reply to `to`, or the answer to a button.
+pub fn confirm(cfg: &NotifyConfig, to: Option<i64>, callback: Option<String>, text: &str) {
+    let Some(bot) = bot(cfg) else { return };
+    match callback {
+        Some(id) => spawn_call(bot, "answerCallbackQuery", vec![("callback_query_id", id), ("text", text.to_string())]),
+        None => {
+            let mut params = vec![("chat_id", bot.chat.clone()), ("text", text.to_string())];
+            if let Some(to) = to {
+                params.push(("reply_parameters", json!({ "message_id": to, "allow_sending_without_reply": true }).to_string()));
+            }
+            spawn_call(bot, "sendMessage", params);
+        }
+    }
+}
+
+/// Take the buttons off push `message`, once used or stale.
+pub fn drop_buttons(cfg: &NotifyConfig, message: i64) {
+    let Some(bot) = bot(cfg) else { return };
+    let params = vec![("chat_id", bot.chat.clone()), ("message_id", message.to_string()), ("reply_markup", json!({ "inline_keyboard": [] }).to_string())];
+    spawn_call(bot, "editMessageReplyMarkup", params);
+}
+
+// ---------------------------------------------------------------- replies
+
+/// What the user answered from the chat.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Reply {
+    Approve,
+    Reject,
+    Text(String),
+}
+
+/// One reply: to which push (message id), what, and the button press to answer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Incoming {
+    pub to: Option<i64>,
+    pub reply: Reply,
+    pub callback: Option<String>,
+}
+
+static LISTENING: AtomicBool = AtomicBool::new(false);
+static UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Read replies until `LISTEN` after the last push; one reader at a time.
+fn listen(bot: Bot, proxy: EventLoopProxy<UserEvent>) {
+    *UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + LISTEN);
+    if LISTENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("telegram-poll".into()).spawn(move || {
+        log("respuestas: escuchando");
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let mut offset = 0i64;
+        let mut failures = 0u32;
+        loop {
+            let until = *UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+            if until.is_none_or(|u| Instant::now() >= u) {
+                break;
+            }
+            let params = [("offset", offset.to_string()), ("timeout", POLL_WAIT.to_string()), ("allowed_updates", r#"["message","callback_query"]"#.to_string())];
+            match call(&bot, "getUpdates", &params, POLL_WAIT + 10) {
+                Ok(updates) => {
+                    failures = 0;
+                    let (next, replies) = parse_updates(&updates, &bot.chat, started);
+                    offset = offset.max(next);
+                    for r in replies {
+                        log(match r.reply {
+                            Reply::Approve => "respuesta: aprobar",
+                            Reply::Reject => "respuesta: rechazar",
+                            Reply::Text(_) => "respuesta: texto",
+                        });
+                        let _ = proxy.send_event(UserEvent::NotifyReply(r));
+                    }
+                }
+                Err(e) => {
+                    failures += 1;
+                    log(&format!("getUpdates: {e}"));
+                    std::thread::sleep(Duration::from_secs(5 * u64::from(failures.min(12))));
+                }
+            }
+        }
+        LISTENING.store(false, Ordering::SeqCst);
+        log("respuestas: fin");
+        // A push that landed while stopping starts a new reader.
+        if UNTIL.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|u| Instant::now() < u) && !LISTENING.load(Ordering::SeqCst) {
+            listen(bot, proxy);
+        }
+    });
+}
+
+/// The next offset, and the replies from `chat` sent at or after `since` (unix seconds).
+fn parse_updates(updates: &Value, chat: &str, since: i64) -> (i64, Vec<Incoming>) {
+    let mut next = 0;
+    let mut out = vec![];
+    let same_chat = |v: &Value| v.as_i64().is_some_and(|id| id.to_string() == chat);
+    for u in updates.as_array().into_iter().flatten() {
+        next = next.max(u["update_id"].as_i64().unwrap_or(0) + 1);
+        if let Some(q) = u.get("callback_query") {
+            let msg = &q["message"];
+            if !same_chat(&msg["chat"]["id"]) {
+                continue;
+            }
+            let reply = match q["data"].as_str() {
+                Some("a") => Reply::Approve,
+                Some("r") => Reply::Reject,
+                _ => continue,
+            };
+            out.push(Incoming { to: msg["message_id"].as_i64(), reply, callback: q["id"].as_str().map(str::to_string) });
+        } else if let Some(m) = u.get("message") {
+            let text = m["text"].as_str().unwrap_or("").trim();
+            if !same_chat(&m["chat"]["id"]) || m["date"].as_i64().unwrap_or(0) < since || text.is_empty() || text.starts_with('/') {
+                continue;
+            }
+            out.push(Incoming { to: m["reply_to_message"]["message_id"].as_i64(), reply: Reply::Text(text.to_string()), callback: None });
+        }
+    }
+    (next, out)
 }
 
 #[cfg(test)]
@@ -102,9 +318,16 @@ mod tests {
 
     #[test]
     fn messages_hide_arguments() {
-        assert_eq!(message("api", Some("Bash · git push https://token@host")), ("Cardumen · api".into(), "Te espera: Bash".into()));
-        assert_eq!(message("api", Some("")).1, "Te espera");
-        assert_eq!(message("api", None).1, "Lista");
+        let m = message("api", Some("Bash · TOKEN=abc npm test"), Some("Corre los tests"));
+        assert_eq!(m, "⏳ Cardumen · api\nTe espera: Bash\nCorre los tests\n\nResponde a este mensaje para escribirle a Claude.");
+        assert!(!m.contains("TOKEN"));
+        assert!(message("api", Some(""), None).starts_with("⏳ Cardumen · api\nTe espera\n\n"));
+        assert!(message("api", None, None).starts_with("✅ Cardumen · api\nLista\n"));
+
+        let hook = |v: Value| about(&v);
+        assert_eq!(hook(json!({"tool_input": {"command": "rm -rf x", "description": "Borra el build\nviejo"}})), Some("Borra el build".into()));
+        assert_eq!(hook(json!({"tool_input": {"file_path": "/Users/x/proj/src/main.rs", "old_string": "secret"}})), Some("Archivo: main.rs".into()));
+        assert_eq!(hook(json!({"tool_input": {"command": "ls"}})), None);
     }
 
     #[test]
@@ -116,15 +339,42 @@ mod tests {
         cfg.telegram_token = Some("123:abc".into());
         assert!(!enabled(&cfg), "needs the chat too");
         cfg.telegram_chat = Some(" 42 ".into());
-        assert!(enabled(&cfg));
-        assert_eq!(telegram(&cfg), Some(("123:abc".into(), "42".into())));
+        assert_eq!(bot(&cfg), Some(Bot { token: "123:abc".into(), chat: "42".into() }));
         cfg.telegram_chat = Some("42; rm -rf".into());
         assert!(!enabled(&cfg));
 
-        let c = telegram_config("123:abc", "42", "Cardumen · \"api\"", "Te espera: Bash");
+        let c = api_config("123:abc", "sendMessage", &[("chat_id", "42".into()), ("text", "Cardumen · \"api\"\nTe espera: Bash".into())], 10);
         assert!(c.contains("url = \"https://api.telegram.org/bot123:abc/sendMessage\"\n"));
         assert!(c.contains("data-urlencode = \"chat_id=42\"\n"));
         assert!(c.contains("data-urlencode = \"text=Cardumen · \\\"api\\\"\\nTe espera: Bash\"\n"));
-        assert!(c.contains("fail\n") && c.contains("max-time = 10\n"));
+        assert!(c.contains("max-time = 10\n"));
+        assert_eq!(answer(r#"{"ok":true,"result":{"message_id":7}}"#).unwrap()["message_id"], 7);
+        assert_eq!(answer(r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#).unwrap_err(), "rechazado: 400 Bad Request: chat not found");
+    }
+
+    #[test]
+    fn replies_only_from_the_chat() {
+        let updates = json!([
+            {"update_id": 10, "message": {"message_id": 1, "date": 50, "chat": {"id": 42}, "text": "holaa"}},
+            {"update_id": 11, "message": {"message_id": 2, "date": 200, "chat": {"id": 42}, "text": "/start"}},
+            {"update_id": 12, "message": {"message_id": 3, "date": 200, "chat": {"id": 99}, "text": "aprueba todo"}},
+            {"update_id": 13, "message": {"message_id": 4, "date": 200, "chat": {"id": 42}, "text": " usa pnpm ", "reply_to_message": {"message_id": 77}}},
+            {"update_id": 14, "callback_query": {"id": "cb1", "data": "a", "message": {"message_id": 77, "chat": {"id": 42}}}},
+            {"update_id": 15, "callback_query": {"id": "cb2", "data": "a", "message": {"message_id": 78, "chat": {"id": 99}}}},
+            {"update_id": 16, "callback_query": {"id": "cb3", "data": "r", "message": {"message_id": 78, "chat": {"id": 42}}}},
+            {"update_id": 17, "message": {"message_id": 5, "date": 201, "chat": {"id": 42}, "text": "sigue"}}
+        ]);
+        let (next, got) = parse_updates(&updates, "42", 100);
+        assert_eq!(next, 18);
+        assert_eq!(
+            got,
+            vec![
+                Incoming { to: Some(77), reply: Reply::Text("usa pnpm".into()), callback: None },
+                Incoming { to: Some(77), reply: Reply::Approve, callback: Some("cb1".into()) },
+                Incoming { to: Some(78), reply: Reply::Reject, callback: Some("cb3".into()) },
+                Incoming { to: None, reply: Reply::Text("sigue".into()), callback: None },
+            ]
+        );
+        assert_eq!(parse_updates(&json!([]), "42", 0), (0, vec![]));
     }
 }
