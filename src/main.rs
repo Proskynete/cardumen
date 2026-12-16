@@ -22,7 +22,7 @@ mod usage;
 mod welcome;
 mod worktree;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -342,6 +342,10 @@ struct State {
     pushes: HashMap<i64, (PaneId, Instant)>,
     /// The last push: where a text that replies to no push goes.
     last_push: Option<i64>,
+    /// (pane, state) already pushed: the delayed timer must not send them again.
+    pushed: HashSet<(PaneId, Instant)>,
+    /// When the chat last answered: pushes skip the delay for a while after.
+    remote_at: Option<Instant>,
     /// Review comments on diff lines per repository, until sent to Claude.
     comments: HashMap<PathBuf, Vec<review::Comment>>,
     /// The last dashboard lists: when, for which focused directory and date range.
@@ -1892,7 +1896,22 @@ impl State {
         let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&pane)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(pane));
         let waiting = state.claude == status::Claude::Waiting;
         let same = waiting && state.since == since;
-        match r.reply {
+        self.remote_at = Some(Instant::now());
+        // Waiting on a newer request the user has not seen: type nothing, show it now.
+        if waiting && !same {
+            let shown = self.pushes.values().any(|&(p, s)| p == pane && s == state.since);
+            let note = if shown { format!("{tab} espera otro pedido: responde a su aviso") } else { format!("{tab} espera otro pedido: te lo mando") };
+            notify::confirm(&cfg, None, r.callback, &note);
+            if !shown {
+                self.push_now(pane);
+            }
+            return;
+        }
+        let reply = match r.reply {
+            notify::Reply::Text(t) if same => notify::quick(&t).unwrap_or(notify::Reply::Text(t)),
+            other => other,
+        };
+        match reply {
             notify::Reply::Approve | notify::Reply::Reject if !same => {
                 notify::confirm(&cfg, None, r.callback, "Ya no está esperando");
                 notify::drop_buttons(&cfg, message);
@@ -1927,6 +1946,24 @@ impl State {
             }
         }
         self.window.request_redraw();
+    }
+
+    /// Send the push for pane `id`'s current waiting/done state (once per state).
+    fn push_now(&mut self, id: PaneId) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        let Some(state) = pane.claude else { return };
+        if !self.pushed.insert((id, state.since)) {
+            return;
+        }
+        if self.pushed.len() > 200 {
+            self.pushed.clear();
+            self.pushed.insert((id, state.since));
+        }
+        notify::log(&format!("panel {id:?}: enviando"));
+        let waiting = state.claude == status::Claude::Waiting;
+        let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(id));
+        let text = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, pane.about.as_deref());
+        notify::send(&self.config.notify, self.proxy.clone(), id, state.since, text, waiting);
     }
 
     /// The selected file of the diff viewer.
@@ -3382,6 +3419,8 @@ impl ApplicationHandler<UserEvent> for App {
             prs: None,
             pushes: HashMap::new(),
             last_push: None,
+            pushed: HashSet::new(),
+            remote_at: None,
             comments: HashMap::new(),
             prs_cache: None,
             prs_range: prs::Range::default(),
@@ -3478,11 +3517,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::NotifyDue(id, since) => {
                 // Still in the same waiting/done state, and nobody is looking at Cardumen.
-                let Some(pane) = st.panes.get(&id) else { return };
-                let Some(state) = pane.claude.filter(|c| c.since == since) else {
+                if st.panes.get(&id).and_then(|p| p.claude).is_none_or(|c| c.since != since) {
                     notify::log(&format!("panel {id:?}: ya cambió de estado, sin aviso"));
                     return;
-                };
+                }
                 if !notify::enabled(&st.config.notify) {
                     return;
                 }
@@ -3490,11 +3528,7 @@ impl ApplicationHandler<UserEvent> for App {
                     notify::log(&format!("panel {id:?}: Cardumen tiene el foco, sin aviso"));
                     return;
                 }
-                notify::log(&format!("panel {id:?}: enviando"));
-                let waiting = state.claude == status::Claude::Waiting;
-                let tab = st.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| st.tab_title(i)).unwrap_or_else(|| st.pane_label(id));
-                let text = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, pane.about.as_deref());
-                notify::send(&st.config.notify, st.proxy.clone(), id, since, text, waiting);
+                st.push_now(id);
                 return;
             }
             UserEvent::NotifySent(pane, since, message) => {
@@ -3581,7 +3615,10 @@ impl ApplicationHandler<UserEvent> for App {
                     };
                     if wanted && notify::enabled(notify) {
                         notify::log(&format!("panel {id:?}: {claude:?}, aviso en {} s si sigue igual", notify.after));
-                        let (proxy, after) = (st.proxy.clone(), Duration::from_secs(notify.after));
+                        // Answering from the phone: no delay for a while.
+                        let talking = st.remote_at.is_some_and(|t| t.elapsed() < notify::CONVERSATION);
+                        let after = if talking { Duration::ZERO } else { Duration::from_secs(notify.after) };
+                        let proxy = st.proxy.clone();
                         let _ = std::thread::Builder::new().name("notify-due".into()).spawn(move || {
                             std::thread::sleep(after);
                             let _ = proxy.send_event(UserEvent::NotifyDue(id, since));
