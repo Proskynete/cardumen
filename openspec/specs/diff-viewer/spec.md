@@ -1,7 +1,7 @@
 # diff-viewer Specification
 
 ## Purpose
-TBD - created by archiving change diff-viewer. Update Purpose after archive.
+Show the full diff of the current branch inside Cardumen, file by file, without leaving the terminal.
 ## Requirements
 ### Requirement: Compute the diff
 For the focused pane's repository, the system SHALL compute the diff of the working tree against the same base as Cambios: the merge base of `HEAD` with `origin/HEAD`, `origin/main` or `origin/master` (first that exists), else `HEAD`. Untracked files that are not ignored SHALL be included as entirely added. The computation SHALL run off the UI thread when the viewer opens and when the user refreshes it, and the viewer SHALL show "Calculando diff…" until the first result.

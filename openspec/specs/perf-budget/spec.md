@@ -1,7 +1,7 @@
 # perf-budget Specification
 
 ## Purpose
-TBD - created by archiving change perf-budget. Update Purpose after archive.
+Keep Cardumen light and fast with a script that fails when first frame, app memory or idle CPU go over budget.
 ## Requirements
 ### Requirement: Budget script
 `scripts/budget.sh` SHALL build the release binary, launch it once unmeasured (a freshly built binary's first launch pays for macOS checking it and loading fonts cold), then launch it again with a fixed 5-tab session outside any git repository, and report time to first frame, peak physical footprint (the memory Activity Monitor shows) and mean idle CPU of the Cardumen process. It SHALL exit non-zero when first frame exceeds 300 ms, memory exceeds 60 MB, or idle CPU exceeds 0.5%, and SHALL print each value next to its limit. It SHALL not read or change the user's real session file, and SHALL remove its temporary files on exit.

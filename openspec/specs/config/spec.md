@@ -1,7 +1,7 @@
 # config Specification
 
 ## Purpose
-TBD - created by archiving change terminal-core. Update Purpose after archive.
+Let the user tune Cardumen with an optional TOML file, documented in `config.example.toml`, without ever breaking startup.
 ## Requirements
 ### Requirement: Optional TOML config
 The system SHALL read `~/.config/cardumen/config.toml` at startup when it exists. Every key SHALL be optional, with these defaults: `font.family = "FiraCode Nerd Font Mono"`, `font.size = 14.0`, `scrollback = 10000`, `welcome = true`, `user_name = <macOS full name>`.

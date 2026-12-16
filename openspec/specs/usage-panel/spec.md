@@ -1,7 +1,7 @@
 # usage-panel Specification
 
 ## Purpose
-TBD - created by archiving change usage-panel. Update Purpose after archive.
+Show the user's Claude Code usage (tokens, tasks, agent time, models, projects) from local transcripts, fast after the first read.
 ## Requirements
 ### Requirement: Read usage locally
 The system SHALL read every `*.jsonl` under `~/.claude/projects` (including `subagents/`). Each assistant message with `message.usage` SHALL count once per `message.id`. Per message it SHALL keep: time, session, project (git root name of `cwd`, else its folder name), model, input, cache-read, cache-write and output tokens. A user turn SHALL be a `user` line whose content is the user's text (not a tool result, command output or meta line).

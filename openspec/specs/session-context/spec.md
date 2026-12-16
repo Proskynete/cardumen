@@ -1,7 +1,7 @@
 # session-context Specification
 
 ## Purpose
-TBD - created by archiving change session-context. Update Purpose after archive.
+Show where a session stands (OpenSpec step, branch, changes, PR/MR, what Claude asked) so it can be resumed in seconds.
 ## Requirements
 ### Requirement: Step from OpenSpec and git
 For a pane inside a git repository, the system SHALL compute the step in this pipeline: **Spec** (an OpenSpec change exists but `tasks.md` is missing), **Tareas** (tasks in progress, shown as `done/total`), **PR** (all tasks done or no OpenSpec change, and no PR/MR yet), **Review** (open PR/MR), **Merge** (merged). The active OpenSpec change SHALL be the most recently modified directory under `openspec/changes/` other than `archive`. When the repository has no OpenSpec, the pipeline SHALL start at PR.

@@ -1,7 +1,7 @@
 # tabs Specification
 
 ## Purpose
-TBD - created by archiving change tabs-and-splits. Update Purpose after archive.
+Organise sessions in tabs that can be created, renamed, reordered and closed.
 ## Requirements
 ### Requirement: Tab bar
 The system SHALL draw a tab bar in the titlebar band, to the right of the window controls. Each tab SHALL show its title, truncated with `…` when it does not fit. The active tab SHALL have a lighter background, primary-colour text and a 2-point accent line under it. Inactive tabs SHALL use muted text. A `+` button SHALL follow the last tab.

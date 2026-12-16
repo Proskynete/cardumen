@@ -1,7 +1,7 @@
 # change-worktree Specification
 
 ## Purpose
-TBD - created by archiving change change-worktree-tab. Update Purpose after archive.
+Start or resume an OpenSpec change from the quick switcher, each in its own git worktree and tab.
 ## Requirements
 ### Requirement: Changes in the quick switcher
 The quick switcher SHALL list, after the tabs, each active OpenSpec change of the focused pane's repository (folders in `openspec/changes/` other than `archive`) as "Nuevo · <change>", filtered by the same fuzzy match. A change whose worktree is already open in a tab SHALL not get a "Nuevo" row; its tab is listed instead.

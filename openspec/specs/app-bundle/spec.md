@@ -1,7 +1,7 @@
 # app-bundle Specification
 
 ## Purpose
-TBD - created by archiving change app-bundle. Update Purpose after archive.
+Package Cardumen as a signed macOS app with its icon, install it in /Applications, and give it a sane environment when it is opened from Finder or the Dock.
 ## Requirements
 ### Requirement: Build the app bundle
 `scripts/bundle.sh` SHALL build the release binary and produce `target/Cardumen.app` with bundle id `dev.eduardoalvarez.cardumen`, the version from `Cargo.toml`, high-resolution support, and an icon. The bundle SHALL be signed ad hoc. With `--install`, it SHALL replace `/Applications/Cardumen.app`.

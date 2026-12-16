@@ -2,6 +2,9 @@
 name = "cardumen"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal liviana para macOS para trabajar con varias sesiones de Claude Code en paralelo"
+repository = "https://github.com/Proskynete/cardumen"
+readme = "README.md"
 
 [dependencies]
 alacritty_terminal = "0.26"
