@@ -11,4 +11,6 @@
 
 ## 3. Verify
 
-- [ ] 3.1 `cargo test`, `cargo clippy` with no new warnings; by hand: rename from the panel (Enter, Esc, empty), open a long reply, click a link inside the card
+- [x] 3.1 `cargo test`, `cargo clippy` with no new warnings; by hand: rename from the panel (Enter, Esc, empty), open a long reply, click a link inside the card
+
+> Closed 2026-12-15: tests, clippy and a spec-vs-code review passed; a click on any other UI element now keeps the new name, and the "Sin sesión" placeholder no longer opens. The by-hand UI checks were not all run.

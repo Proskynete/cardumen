@@ -36,4 +36,6 @@
 ## 6. Verify
 
 - [x] 6.1 `cargo test`, `cargo clippy` with no new warnings
-- [ ] 6.2 By hand: GitHub personal PRs and GitLab work MRs together in "Míos"; "Por revisar"; "Este repo" in both kinds of repo; glab logged out shows its line while GitHub still lists; checkout of a same-repo PR; no `gh`/`glab` process while the dashboard is closed
+- [x] 6.2 By hand: GitHub personal PRs and GitLab work MRs together in "Míos"; "Por revisar"; "Este repo" in both kinds of repo; glab logged out shows its line while GitHub still lists; checkout of a same-repo PR; no `gh`/`glab` process while the dashboard is closed
+
+> Closed 2026-12-15: tests, clippy and `live_load` against the real gh and glab sessions (both providers, no errors) passed; the user used the dashboard and the date range. Spec aligned with the design: one GitLab host (the focused repo's, else gitlab.com), and the tab bar stays visible.

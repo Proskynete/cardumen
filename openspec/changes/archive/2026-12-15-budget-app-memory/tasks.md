@@ -6,4 +6,6 @@
 ## 2. Docs and verify
 
 - [x] 2.1 README: what the budget measures; Telegram in the network line
-- [ ] 2.2 `scripts/budget.sh` passes; by hand: scrolling and resizing stay smooth
+- [x] 2.2 `scripts/budget.sh` passes; by hand: scrolling and resizing stay smooth
+
+> Closed 2026-12-15: `scripts/budget.sh` passes (262 ms, 47.1 MB app, 39.5 MB hidden, 0.28% CPU, 33.7 MB surfaces); the user restarted on two drawables with no stutter reported.

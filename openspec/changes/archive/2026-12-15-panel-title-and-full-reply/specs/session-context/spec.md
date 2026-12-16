@@ -5,7 +5,7 @@ When a pane is waiting, the panel SHALL show the tool and its main argument from
 
 #### Scenario: Permission request
 - **WHEN** Claude asks permission to run `git push origin main`
-- **THEN** the panel shows "pide permiso: Bash · git push origin main"
+- **THEN** the panel shows "Pide permiso: Bash · git push origin main"
 
 #### Scenario: Long reply
 - **WHEN** Claude's last message wraps to 20 lines in the panel

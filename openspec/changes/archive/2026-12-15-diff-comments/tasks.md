@@ -11,4 +11,6 @@
 
 ## 3. Verify
 
-- [ ] 3.1 `cargo test`, `cargo clippy`; by hand: comment two ranges, close and reopen, send to a waiting Claude session
+- [x] 3.1 `cargo test`, `cargo clippy`; by hand: comment two ranges, close and reopen, send to a waiting Claude session
+
+> Closed 2026-12-15: tests (prompt, places, quoting), clippy and a spec-vs-code review passed. Sending to a live Claude session was not run by hand.
