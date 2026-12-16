@@ -30,7 +30,9 @@
 
 [notify]
 # Aviso a Telegram cuando una sesión te espera. Apagado mientras falte el token o el chat.
-# El aviso lleva solo la pestaña y la herramienta, nunca el comando.
+# Lleva la pestaña, la herramienta y la descripción de Claude, nunca el comando, con botones
+# Aprobar/Rechazar. Responder con texto se lo escribe a Claude en esa pestaña. Solo obedece
+# a tu chat y escucha respuestas durante 30 minutos después de cada aviso.
 #   1. En Telegram, habla con @BotFather, envía /newbot y copia el token que te da.
 #   2. Escríbele cualquier mensaje a tu bot nuevo.
 #   3. Abre https://api.telegram.org/bot<TOKEN>/getUpdates y copia "chat":{"id": ...}.

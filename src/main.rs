@@ -142,6 +142,8 @@ struct Pane {
     ctx: Option<Box<context::Context>>,
     /// What Claude asked permission for, while waiting.
     ask: Option<String>,
+    /// Claude's description of the pending call (see `notify::about`).
+    about: Option<String>,
     last_message: Option<String>,
     /// Model and effort of Claude's last reply, e.g. "Fable 5.1 · high".
     model: Option<String>,
@@ -336,6 +338,10 @@ struct State {
     /// Text of the panel's Claude card as last drawn, opened whole by `UiHit::ClaudeMessage`.
     panel_text: Option<String>,
     prs: Option<PrsView>,
+    /// Telegram pushes that can be answered: message id → (pane, state it was sent for).
+    pushes: HashMap<i64, (PaneId, Instant)>,
+    /// The last push: where a text that replies to no push goes.
+    last_push: Option<i64>,
     /// Review comments on diff lines per repository, until sent to Claude.
     comments: HashMap<PathBuf, Vec<review::Comment>>,
     /// The last dashboard lists: when, for which focused directory and date range.
@@ -477,7 +483,7 @@ impl State {
         };
         match session {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, last_message: None, model: None, context_tokens: None, generated: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -1858,6 +1864,69 @@ impl State {
             v.wrapped = Some((key, w, lines));
         }
         self.prs = Some(v);
+    }
+
+    /// Paste `text` into pane `id` and press Enter: a prompt for the program there.
+    fn type_prompt(&mut self, id: PaneId, text: &str) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        let bracketed = pane.session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        self.send_paste(id, text, bracketed);
+        self.panes[&id].session.write(b"\r".to_vec());
+        self.window.request_redraw();
+    }
+
+    /// A button or a text from the Telegram chat, for the pane of the push it answers.
+    fn remote_reply(&mut self, r: notify::Incoming) {
+        let cfg = self.config.notify.clone();
+        let is_button = r.callback.is_some();
+        // A button belongs to its message; a text to the push it replies to, else the last one.
+        let message = r.to.filter(|m| self.pushes.contains_key(m)).or(if is_button { None } else { self.last_push });
+        let Some((message, (pane, since))) = message.and_then(|m| self.pushes.get(&m).map(|p| (m, *p))) else {
+            notify::confirm(&cfg, None, r.callback, "No sé a qué pestaña va: responde a un aviso");
+            return;
+        };
+        let Some(state) = self.panes.get(&pane).and_then(|p| p.claude) else {
+            notify::confirm(&cfg, None, r.callback, "Esa sesión ya no está abierta");
+            return;
+        };
+        let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&pane)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(pane));
+        let waiting = state.claude == status::Claude::Waiting;
+        let same = waiting && state.since == since;
+        match r.reply {
+            notify::Reply::Approve | notify::Reply::Reject if !same => {
+                notify::confirm(&cfg, None, r.callback, "Ya no está esperando");
+                notify::drop_buttons(&cfg, message);
+            }
+            notify::Reply::Approve => {
+                // "1" is the first option of Claude Code's permission prompt (yes).
+                self.panes[&pane].session.write(b"1".to_vec());
+                notify::confirm(&cfg, None, r.callback, "Aprobado");
+                notify::drop_buttons(&cfg, message);
+            }
+            notify::Reply::Reject => {
+                self.panes[&pane].session.write(b"\x1b".to_vec());
+                notify::confirm(&cfg, None, r.callback, "Rechazado");
+                notify::drop_buttons(&cfg, message);
+            }
+            notify::Reply::Text(text) => {
+                if waiting {
+                    // Reject the request, then the text is Claude's instruction.
+                    self.panes[&pane].session.write(b"\x1b".to_vec());
+                    let proxy = self.proxy.clone();
+                    let _ = std::thread::Builder::new().name("remote-type".into()).spawn(move || {
+                        std::thread::sleep(Duration::from_millis(600));
+                        let _ = proxy.send_event(UserEvent::RemoteType(pane, text));
+                    });
+                    if same {
+                        notify::drop_buttons(&cfg, message);
+                    }
+                } else {
+                    self.type_prompt(pane, &text);
+                }
+                notify::confirm(&cfg, None, None, &format!("Enviado a {tab}"));
+            }
+        }
+        self.window.request_redraw();
     }
 
     /// The selected file of the diff viewer.
@@ -3311,6 +3380,8 @@ impl ApplicationHandler<UserEvent> for App {
             links: vec![],
             panel_text: None,
             prs: None,
+            pushes: HashMap::new(),
+            last_push: None,
             comments: HashMap::new(),
             prs_cache: None,
             prs_range: prs::Range::default(),
@@ -3408,17 +3479,40 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::NotifyDue(id, since) => {
                 // Still in the same waiting/done state, and nobody is looking at Cardumen.
                 let Some(pane) = st.panes.get(&id) else { return };
-                let Some(state) = pane.claude.filter(|c| c.since == since) else { return };
+                let Some(state) = pane.claude.filter(|c| c.since == since) else {
+                    notify::log(&format!("panel {id:?}: ya cambió de estado, sin aviso"));
+                    return;
+                };
                 if !notify::enabled(&st.config.notify) {
                     return;
                 }
                 if st.window_focused {
+                    notify::log(&format!("panel {id:?}: Cardumen tiene el foco, sin aviso"));
                     return;
                 }
+                notify::log(&format!("panel {id:?}: enviando"));
                 let waiting = state.claude == status::Claude::Waiting;
                 let tab = st.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| st.tab_title(i)).unwrap_or_else(|| st.pane_label(id));
-                let (title, body) = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None });
-                notify::send(&st.config.notify, title, body, waiting);
+                let text = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, pane.about.as_deref());
+                notify::send(&st.config.notify, st.proxy.clone(), id, since, text, waiting);
+                return;
+            }
+            UserEvent::NotifySent(pane, since, message) => {
+                st.pushes.insert(message, (pane, since));
+                st.last_push = Some(message);
+                // Only recent pushes can be answered.
+                if st.pushes.len() > 50 {
+                    let oldest = *st.pushes.keys().min().unwrap_or(&message);
+                    st.pushes.remove(&oldest);
+                }
+                return;
+            }
+            UserEvent::NotifyReply(reply) => {
+                st.remote_reply(reply);
+                return;
+            }
+            UserEvent::RemoteType(pane, text) => {
+                st.type_prompt(pane, &text);
                 return;
             }
             UserEvent::PrCheckout(branch, result) => {
@@ -3458,8 +3552,14 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Status(id, claude, hook) => {
                 let Some(pane) = st.panes.get_mut(&id) else { return };
                 match claude {
-                    Some(status::Claude::Waiting) => pane.ask = hook.ask.clone(),
-                    _ => pane.ask = None,
+                    Some(status::Claude::Waiting) => {
+                        pane.ask = hook.ask.clone();
+                        pane.about = hook.about.clone();
+                    }
+                    _ => {
+                        pane.ask = None;
+                        pane.about = None;
+                    }
                 }
                 if let Some(path) = hook.transcript.clone() {
                     let _ = st.ctx_tx.send(context::Request::Transcript(id, path));
@@ -3480,6 +3580,7 @@ impl ApplicationHandler<UserEvent> for App {
                         _ => false,
                     };
                     if wanted && notify::enabled(notify) {
+                        notify::log(&format!("panel {id:?}: {claude:?}, aviso en {} s si sigue igual", notify.after));
                         let (proxy, after) = (st.proxy.clone(), Duration::from_secs(notify.after));
                         let _ = std::thread::Builder::new().name("notify-due".into()).spawn(move || {
                             std::thread::sleep(after);
