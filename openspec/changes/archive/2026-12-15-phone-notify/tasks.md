@@ -25,4 +25,4 @@
 ## 5. Docs and verify
 
 - [x] 5.1 README and `config.example.toml`: Telegram setup (BotFather, chat id) and `chmod 600`
-- [ ] 5.2 `cargo test`, `cargo clippy`; by hand with a real bot: push after the delay, none when answered in time or when focused
+- [x] 5.2 `cargo test`, `cargo clippy`; by hand with a real bot: push after the delay, none when answered in time or when focused
