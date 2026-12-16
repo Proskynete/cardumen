@@ -901,6 +901,8 @@ impl State {
         }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
+        // Only a real Claude message opens in the viewer, not the placeholder.
+        let openable = claude.is_some() || last.is_some();
         let (pill, text) = match (claude, ask, last) {
             (Some(status::Claude::Waiting), ask, _) => (Some(("te espera", WARM)), ask.map(|a| format!("Pide permiso: {a}"))),
             (_, _, Some(msg)) => (None, Some(msg)),
@@ -934,7 +936,7 @@ impl State {
             out.push(label(left + 12.0 * s, more_y, "Ver completo ›".into(), Face::Sans, 12.0 * s, false, theme::ACCENT, tw - 24.0 * s));
         }
         // After the card's own links, so a click on one of them still opens it.
-        if text.is_some() {
+        if text.is_some() && openable {
             self.ui_hits.push((Rect { x: left, y, w: tw, h: card_h }, UiHit::ClaudeMessage));
         }
         self.panel_text = text;
@@ -2874,7 +2876,7 @@ impl State {
         let cmd_pane = (self.mods.super_key() && !self.overlay() && !self.usage_open).then(|| self.pane_at(x, y)).flatten();
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
         let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
-        let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some());
+        let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some_and(|(p, _)| !links::is_image(&p)));
         let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
@@ -3924,6 +3926,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if pressed && button == MouseButton::Left {
                     let hit = st.ui_hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h);
+                    // A click anywhere but the title being edited keeps the new name.
+                    if hit.is_some() && !matches!(hit, Some(UiHit::PanelTitle)) {
+                        st.commit_rename();
+                    }
                     match hit {
                         Some(UiHit::Range(range)) => {
                             st.load_usage(range);
@@ -4102,7 +4108,8 @@ impl ApplicationHandler<UserEvent> for App {
                         st.open_doc(path);
                         return;
                     }
-                    if let Some((path, line)) = st.any_file_at(id) {
+                    // Images keep their hover preview; the viewer is for text.
+                    if let Some((path, line)) = st.any_file_at(id).filter(|(p, _)| !links::is_image(p)) {
                         if path.extension().is_some_and(|e| e == "md" || e == "markdown") {
                             st.open_doc(path);
                         } else {
