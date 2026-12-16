@@ -17,6 +17,9 @@
 - **Replies by long polling, only after a push.** A `telegram-poll` thread calls `getUpdates` with a 25-second long poll while a push is less than 30 minutes old, then exits. No webhook, no server, nothing in between. Updates older than the polling start (like the `/start` the user sent when creating the bot) are skipped by date.
 - **Which pane.** `sendMessage` returns the message id; the main thread keeps `message id → (pane, since)`. Buttons carry only "a"/"r", and the pane and the waiting state come from the message they are attached to. A text goes to the message it replies to, or the last push.
 - **Typing into Claude Code.** Approve sends "1", the first option of the permission prompt. Reject sends Esc. A text while waiting sends Esc, then after 600 ms the text as a paste plus Enter: Claude Code then reads it as the instruction after a rejected tool. Otherwise it is a paste plus Enter, which Claude Code queues while working.
+- **Short answers approve.** From a phone, "ok" or "sí" means yes. A fixed list (ok, okay, sí, si, yes, dale, 👍 / no, 👎) maps to the buttons, and only while the pane waits on the push's own request. Longer texts stay instructions.
+- **Never act on a request the user has not seen.** A reply can land while the pane already waits on a newer request (the push for it was still in its delay). Then Cardumen types nothing and pushes the new request at once. A set of (pane, state) already pushed keeps the delayed timer from sending it twice.
+- **Conversation mode.** A reply from the chat marks the user as away and answering by phone: for 30 minutes pushes skip the `after` delay.
 - **App Nap.** `NSAppSleepDisabled` in the Info.plist. Without it macOS suspends the timer of a covered Cardumen, the due event runs only when the user comes back, and the window is focused by then, so the push is dropped (seen in testing).
 - **No argument in the body.** `pane.ask` is "Bash · git push …". Only the part before " · " is sent.
 

@@ -16,7 +16,13 @@
 - [x] 3.4 Actions: approve "1", reject Esc, text (Esc + paste + Enter while waiting, else paste + Enter); stale buttons; confirmation and buttons removed
 - [x] 3.5 `NSAppSleepDisabled` in the bundle; log lines without token or texts
 
-## 4. Docs and verify
+## 4. Short answers and conversation mode
 
-- [x] 4.1 README and `config.example.toml`: Telegram setup (BotFather, chat id) and `chmod 600`
-- [ ] 4.2 `cargo test`, `cargo clippy`; by hand with a real bot: push after the delay, none when answered in time or when focused
+- [x] 4.1 `notify::quick`: short answers to Approve/Reject, tests
+- [x] 4.2 A reply for a pane waiting on an unseen request types nothing and pushes that request now; no double push from the delayed timer
+- [x] 4.3 After a reply, pushes skip `after` for 30 minutes; README and template
+
+## 5. Docs and verify
+
+- [x] 5.1 README and `config.example.toml`: Telegram setup (BotFather, chat id) and `chmod 600`
+- [ ] 5.2 `cargo test`, `cargo clippy`; by hand with a real bot: push after the delay, none when answered in time or when focused

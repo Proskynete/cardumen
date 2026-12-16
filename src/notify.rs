@@ -217,6 +217,19 @@ pub fn drop_buttons(cfg: &NotifyConfig, message: i64) {
 
 // ---------------------------------------------------------------- replies
 
+/// How long after a reply from the chat pushes skip the `after` delay.
+pub const CONVERSATION: Duration = Duration::from_secs(30 * 60);
+
+/// A short answer typed from the phone: "ok"/"sí"/"yes"… approve, "no" rejects.
+pub fn quick(text: &str) -> Option<Reply> {
+    let t = text.trim().trim_end_matches(['.', '!', ' ']).to_lowercase();
+    match t.as_str() {
+        "ok" | "okay" | "sí" | "si" | "yes" | "dale" | "👍" => Some(Reply::Approve),
+        "no" | "👎" => Some(Reply::Reject),
+        _ => None,
+    }
+}
+
 /// What the user answered from the chat.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Reply {
@@ -350,6 +363,19 @@ mod tests {
         assert!(c.contains("max-time = 10\n"));
         assert_eq!(answer(r#"{"ok":true,"result":{"message_id":7}}"#).unwrap()["message_id"], 7);
         assert_eq!(answer(r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#).unwrap_err(), "rechazado: 400 Bad Request: chat not found");
+    }
+
+    #[test]
+    fn short_answers() {
+        for yes in ["ok", "OK", "Sí.", "si", "yes!", " dale ", "👍", "Okay"] {
+            assert_eq!(quick(yes), Some(Reply::Approve), "{yes}");
+        }
+        for no in ["no", "No.", "👎"] {
+            assert_eq!(quick(no), Some(Reply::Reject), "{no}");
+        }
+        for text in ["ok, pero usa pnpm", "sin", "nop", "", "si, y corre los tests"] {
+            assert_eq!(quick(text), None, "{text}");
+        }
     }
 
     #[test]

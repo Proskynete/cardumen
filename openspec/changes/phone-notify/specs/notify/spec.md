@@ -35,7 +35,9 @@ The delay SHALL run even while macOS would put a background Cardumen to sleep: t
 ### Requirement: Reply from Telegram
 For 30 minutes after each push, the system SHALL read the bot's updates (Telegram `getUpdates`, long polling) and act on those that come from the configured chat and were sent after the polling started. Updates from any other chat SHALL be ignored. Outside that window no request SHALL be made.
 - "✅ Aprobar" SHALL choose the first option of Claude Code's permission prompt in that pane, and "❌ Rechazar" SHALL press Esc. Both SHALL act only while the pane is still in the same waiting state the push was sent for. Otherwise the button SHALL answer "Ya no está esperando" and do nothing.
-- A text message SHALL go to the pane of the push it replies to, or of the last push when it replies to none. While that pane is waiting, the system SHALL reject the request (Esc) and then type the text as Claude's instruction. Otherwise it SHALL type the text as a new prompt. The text SHALL be pasted (bracketed when the program asks for it) and followed by Enter.
+- A text message SHALL go to the pane of the push it replies to, or of the last push when it replies to none. While that pane is waiting, the short answers "ok", "okay", "sí", "si", "yes", "dale" and "👍" (case and trailing punctuation ignored) SHALL act as "✅ Aprobar", and "no" and "👎" as "❌ Rechazar", with the same rules as the buttons. Any other text SHALL reject the request (Esc) and then be typed as Claude's instruction. When the pane is not waiting, the text SHALL be typed as a new prompt.
+- When a reply arrives for a pane that is waiting on a request other than the one of the push answered (a newer request the user has not seen), the system SHALL type nothing. It SHALL send the push for the current request at once, with its buttons, regardless of the delay and of the window focus.
+- After any reply from the chat, and for 30 minutes, pushes SHALL go out as soon as a session waits (no `after` delay), still only while the window is not focused. The text SHALL be pasted (bracketed when the program asks for it) and followed by Enter.
 - Every action SHALL be confirmed in the chat ("Aprobado", "Rechazado", "Enviado a <tab name>"), and the buttons of a used push SHALL be removed.
 - Texts starting with "/" SHALL be ignored. The bot token and the texts SHALL NOT be written to logs.
 
@@ -46,6 +48,18 @@ For 30 minutes after each push, the system SHALL read the bot's updates (Telegra
 #### Scenario: Answer with text
 - **WHEN** the user replies "usa pnpm en vez de npm" to that push
 - **THEN** the request is rejected, "usa pnpm en vez de npm" is sent to Claude in "api", and the chat shows "Enviado a api"
+
+#### Scenario: Short answer
+- **WHEN** the user replies "Sí." to the push while "api" is still waiting on it
+- **THEN** the request is approved, as with "✅ Aprobar"
+
+#### Scenario: Answer to an older push
+- **WHEN** "api" now waits on a second request that was not pushed yet, and the user writes "yes" in the chat
+- **THEN** nothing is typed, and the push for the second request arrives at once with its buttons
+
+#### Scenario: Conversation from the phone
+- **WHEN** the user answered from Telegram 5 minutes ago and Cardumen is in the background when "api" asks permission again
+- **THEN** the push arrives right away instead of after `after` seconds
 
 #### Scenario: Stale button
 - **WHEN** the user already approved on the Mac and then taps "✅ Aprobar"
