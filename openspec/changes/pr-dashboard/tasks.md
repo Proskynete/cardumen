@@ -29,9 +29,9 @@
 
 ## 5. Date range and clicks
 
-- [ ] 5.1 `prs::Range` presets and the `since` date; `updated:>=` in the GitHub searches and `updatedAfter` in the GitLab lists; tests
-- [ ] 5.2 Chips above the rows (click and "f"), refetch on change, preset kept in `State`, cache keyed by preset
-- [ ] 5.3 A click on a row selects it and opens it; hand pointer; "hace N años" past a year
+- [x] 5.1 `prs::Range` presets and the `since` date; `updated:>=` in the GitHub searches and `updatedAfter` in the GitLab lists; tests
+- [x] 5.2 Chips above the rows (click and "f"), refetch on change, preset kept in `State`, cache keyed by preset
+- [x] 5.3 A click on a row selects it and opens it; hand pointer; "hace N años" past a year
 
 ## 6. Verify
 
