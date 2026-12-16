@@ -1,6 +1,5 @@
-//! Phone pushes (`[notify]` in the config) through ntfy and/or a Telegram bot:
-//! one `curl` per channel per waiting or finished session, off the UI thread.
-//! Never sends a tool's arguments.
+//! Phone pushes (`[notify]` in the config) through a Telegram bot: one `curl`
+//! per waiting or finished session, off the UI thread. Never sends a tool's arguments.
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -18,11 +17,6 @@ pub fn message(tab: &str, ask: Option<&str>) -> (String, String) {
         None => "Lista".to_string(),
     };
     (title, body)
-}
-
-/// Only web URLs: the value comes from the config file, but `curl` also speaks file:// and others.
-pub fn valid_url(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
 }
 
 /// A Telegram bot token as @BotFather gives it: `<digits>:<letters, digits, _ or ->`.
@@ -46,14 +40,9 @@ fn telegram(cfg: &NotifyConfig) -> Option<(String, String)> {
     Some((token.to_string(), chat.to_string()))
 }
 
-/// The ntfy URL, when set and a web URL.
-fn ntfy(cfg: &NotifyConfig) -> Option<String> {
-    cfg.url.as_deref().map(str::trim).filter(|u| valid_url(u)).map(str::to_string)
-}
-
-/// Is any channel on?
+/// Is the Telegram bot configured?
 pub fn enabled(cfg: &NotifyConfig) -> bool {
-    ntfy(cfg).is_some() || telegram(cfg).is_some()
+    telegram(cfg).is_some()
 }
 
 /// A value inside double quotes of a curl config file.
@@ -98,23 +87,12 @@ fn curl(args: &[&str], stdin: &str) {
     }
 }
 
-/// Send the push to every channel that is on, in its own thread.
+/// Send the push to the Telegram chat, in its own thread.
 pub fn send(cfg: &NotifyConfig, title: String, body: String, waiting: bool) {
-    let (url, bot) = (ntfy(cfg), telegram(cfg));
-    if url.is_none() && bot.is_none() {
-        return;
-    }
+    let Some((token, chat)) = telegram(cfg) else { return };
     let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
-        // Header values cannot carry newlines.
-        let title = title.replace(['\r', '\n'], " ");
-        if let Some(url) = url {
-            let tags = if waiting { "hourglass" } else { "white_check_mark" };
-            curl(&["-fsS", "-m", "10", "-o", "/dev/null", "-H", &format!("Title: {title}"), "-H", &format!("Tags: {tags}"), "--data-binary", "@-", &url], &body);
-        }
-        if let Some((token, chat)) = bot {
-            let icon = if waiting { "⏳" } else { "✅" };
-            curl(&["--config", "-"], &telegram_config(&token, &chat, &format!("{icon} {title}"), &body));
-        }
+        let icon = if waiting { "⏳" } else { "✅" };
+        curl(&["--config", "-"], &telegram_config(&token, &chat, &format!("{icon} {title}"), &body));
     });
 }
 
@@ -127,7 +105,6 @@ mod tests {
         assert_eq!(message("api", Some("Bash · git push https://token@host")), ("Cardumen · api".into(), "Te espera: Bash".into()));
         assert_eq!(message("api", Some("")).1, "Te espera");
         assert_eq!(message("api", None).1, "Lista");
-        assert!(valid_url("https://ntfy.sh/x") && !valid_url("file:///etc/passwd") && !valid_url("-o/tmp/x"));
     }
 
     #[test]
