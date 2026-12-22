@@ -33,8 +33,8 @@
 
 [notify]
 # Telegram push when a session waits for you. Off until both the token and the chat are set.
-# The message has the tab, the tool and Claude's description of the call, never the command,
-# plus Approve/Reject buttons. Replying "ok", "sí" or "yes" approves and "no" rejects; any
+# The message has the tab, the tool and Claude's description of the call (or its question and
+# options), never the command, plus Approve/Reject buttons. Replying "ok", "sí" or "yes" approves and "no" rejects; any
 # other text is typed to Claude in that tab. Only your chat is obeyed, replies are read for
 # 30 minutes after each push, and after you reply, pushes go out without the delay.
 #   1. In Telegram, talk to @BotFather, send /newbot and copy the token it gives you.

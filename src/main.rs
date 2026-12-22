@@ -1962,7 +1962,9 @@ impl State {
         notify::log(&format!("panel {id:?}: enviando"));
         let waiting = state.claude == status::Claude::Waiting;
         let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(id));
-        let text = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, pane.about.as_deref());
+        // Waiting: what the tool asks. Done: Claude's closing message, the question it may end with.
+        let about = if waiting { pane.about.as_deref() } else { pane.last_message.as_deref() };
+        let text = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, about);
         notify::send(&self.config.notify, self.proxy.clone(), id, state.since, text, waiting);
     }
 
