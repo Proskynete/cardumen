@@ -3526,8 +3526,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if !notify::enabled(&st.config.notify) {
                     return;
                 }
-                if st.window_focused {
-                    notify::log(&format!("panel {id:?}: Cardumen tiene el foco, sin aviso"));
+                // Focused but untouched for the whole delay counts as away.
+                if st.window_focused && notify::idle_secs() < st.config.notify.after as f64 {
+                    notify::log(&format!("panel {id:?}: Cardumen tiene el foco y estás ahí, sin aviso"));
                     return;
                 }
                 st.push_now(id);
