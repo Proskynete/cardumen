@@ -15,7 +15,7 @@ Pushes SHALL be off unless both `telegram_token` (a bot token, `<digits>:<letter
 - **THEN** no network request is made
 
 ### Requirement: Push when a session waits
-When a pane's Claude session changes to waiting, the system SHALL wait `after` seconds. If the same pane is still in that same waiting state and the Cardumen window is not focused, the system SHALL send one Telegram `sendMessage` with the title "Cardumen · <tab name>", the line "Te espera: <tool>", and a short description: the `description` Claude Code gives for the tool call when there is one, else the name of the file it touches. The command and other arguments SHALL never be sent. A waiting push SHALL carry the buttons "✅ Aprobar" and "❌ Rechazar". The bot token SHALL NOT appear in any process's command-line arguments. With `done` enabled, a turn that ends while the window is not focused SHALL push "Lista" after the same delay if the pane is still done. A session SHALL get at most one push per waiting or done state. The request SHALL run off the UI thread with a 10-second timeout, and failures SHALL be ignored.
+When a pane's Claude session changes to waiting, the system SHALL wait `after` seconds. If the same pane is still in that same waiting state and the user is away (the Cardumen window is not focused, or no key, mouse or trackpad input reached macOS during the whole delay), the system SHALL send one Telegram `sendMessage` with the title "Cardumen · <tab name>", the line "Te espera: <tool>", and a short description: the `description` Claude Code gives for the tool call when there is one, else the name of the file it touches. The command and other arguments SHALL never be sent. A waiting push SHALL carry the buttons "✅ Aprobar" and "❌ Rechazar". The bot token SHALL NOT appear in any process's command-line arguments. With `done` enabled, a turn that ends while the window is not focused SHALL push "Lista" after the same delay if the pane is still done. A session SHALL get at most one push per waiting or done state. The request SHALL run off the UI thread with a 10-second timeout, and failures SHALL be ignored.
 
 The delay SHALL run even while macOS would put a background Cardumen to sleep: the bundle SHALL opt out of App Nap.
 
@@ -28,8 +28,12 @@ The delay SHALL run even while macOS would put a background Cardumen to sleep: t
 - **THEN** no push is sent
 
 #### Scenario: At the Mac
-- **WHEN** the Cardumen window is focused when the delay ends
+- **WHEN** the Cardumen window is focused and the user typed or moved the mouse during the delay
 - **THEN** no push is sent
+
+#### Scenario: Window left open
+- **WHEN** the Cardumen window is focused but nothing was typed, clicked or moved for the whole delay
+- **THEN** the push is sent as if the window were in the background
 
 ### Requirement: Reply from Telegram
 For 30 minutes after each push, the system SHALL read the bot's updates (Telegram `getUpdates`, long polling) and act on those that come from the configured chat and were sent after the polling started. Updates from any other chat SHALL be ignored. Outside that window no request SHALL be made.

@@ -43,7 +43,8 @@
 # The token is a secret: never commit this file anywhere (chmod 600).
 # telegram_token = "123456789:AAE-your-token"
 # telegram_chat = "123456789"
-# Seconds a session must keep waiting (with Cardumen in the background) before the push.
+# Seconds a session must keep waiting before the push. It goes out when Cardumen is in the
+# background, or when it is in front but you touched nothing for that long.
 # after = 60
 # Also push when a session finishes its turn.
 # done = false

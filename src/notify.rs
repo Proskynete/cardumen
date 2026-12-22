@@ -84,6 +84,17 @@ pub fn enabled(cfg: &NotifyConfig) -> bool {
     bot(cfg).is_some()
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: u32, event: u32) -> f64;
+}
+
+/// Seconds since the user last touched the keyboard, mouse or trackpad anywhere in macOS.
+pub fn idle_secs() -> f64 {
+    // kCGEventSourceStateHIDSystemState, kCGAnyInputEventType.
+    unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) }
+}
+
 /// Append one line to `~/Library/Logs/Cardumen/notify.log` (never the token or texts).
 pub fn log(line: &str) {
     let Some(home) = std::env::var_os("HOME") else { return };
@@ -328,6 +339,12 @@ fn parse_updates(updates: &Value, chat: &str, since: i64) -> (i64, Vec<Incoming>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_is_a_real_duration() {
+        let s = idle_secs();
+        assert!(s.is_finite() && s >= 0.0, "{s}");
+    }
 
     #[test]
     fn messages_hide_arguments() {
