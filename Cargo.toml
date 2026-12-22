@@ -17,7 +17,7 @@ objc2-foundation = { version = "0.2.2", features = ["NSString"] }
 # Same crate arboard already links; only the decoders the preview needs.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 libc = "0.2"
-pollster = "0.4"
+pollster = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 swash = "0.2"
