@@ -11,7 +11,7 @@ alacritty_terminal = "0.26"
 arboard = "3"
 bytemuck = "1"
 cosmic-text = "0.19"
-# Dock badge; same versions winit already links.
+# Dock badge. winit 0.30 still links objc2 0.2, so both versions are built until it moves.
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSDockTile"] }
 objc2-foundation = { version = "0.3.2", features = ["NSString"] }
 # Same crate arboard already links; only the decoders the preview needs.
