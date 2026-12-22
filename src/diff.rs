@@ -206,11 +206,10 @@ pub fn load(repo: &Path) -> Diff {
         Err(e) => return Diff { error: Some(e), ..Diff::default() },
     };
     let mut files = parse(&String::from_utf8_lossy(&out));
-    if cut {
-        if let Some(f) = files.last_mut() {
+    if cut
+        && let Some(f) = files.last_mut() {
             f.truncated = true;
         }
-    }
     let mut budget = MAX_BYTES - out.len();
     let mut truncated = cut;
     let list = git_capped(repo, &["ls-files", "--others", "--exclude-standard", "-z"], 1 << 20).map(|r| r.0).unwrap_or_default();

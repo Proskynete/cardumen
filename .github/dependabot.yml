@@ -1,0 +1,32 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: semiannually
+    commit-message:
+      prefix: "📦 chore"
+      include: scope
+    labels:
+      - "📦 Dependencies"
+    open-pull-requests-limit: 10
+    groups:
+      graphics:
+        patterns:
+          - "wgpu"
+          - "winit"
+          - "cosmic-text"
+          - "swash"
+      objc2:
+        patterns:
+          - "objc2-*"
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: semiannually
+    commit-message:
+      prefix: "👷 ci"
+    labels:
+      - "📦 Dependencies"
+      - "🚀 CI/CD"
+    open-pull-requests-limit: 5

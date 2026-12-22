@@ -101,11 +101,10 @@ fn serve(path: PathBuf, on_event: impl Fn(PaneId, Option<Claude>, Hook) -> bool 
     std::thread::Builder::new().name("status socket".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                if let Some((pane, state, hook)) = parse(&line) {
-                    if !on_event(pane, state, hook) {
+                if let Some((pane, state, hook)) = parse(&line)
+                    && !on_event(pane, state, hook) {
                         return;
                     }
-                }
             }
         }
     })?;

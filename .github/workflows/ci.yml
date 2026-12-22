@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  # The runner's login shell is bash; the session tests drive zsh (bracketed paste marks the prompt).
+  SHELL: /bin/zsh
+
+jobs:
+  check:
+    name: Clippy and tests
+    runs-on: macos-latest
+    steps:
+      - name: 📚 Check out the repository
+        uses: actions/checkout@v4
+      - name: 🦀 Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: 🗂 Restore the cargo cache
+        uses: Swatinem/rust-cache@v2
+      - name: 🔦 Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: 🧪 Tests
+        run: cargo test

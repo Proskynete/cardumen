@@ -433,7 +433,7 @@ mod tests {
     fn reads_real_hardware() {
         let info = SysInfo::read(None, "f", None);
         assert!(info.cpu.starts_with("Apple"), "{}", info.cpu);
-        assert!(info.memory.1 >= 8 << 30 && info.memory.0 > 0 && info.memory.0 < info.memory.1);
+        assert!(info.memory.1 >= 1 << 30 && info.memory.0 > 0 && info.memory.0 < info.memory.1);
         assert!(info.disk.1 > 0 && info.disk.0 > 0);
         assert!(info.uptime_secs > 0);
         assert!(info.macos.starts_with("macOS"));

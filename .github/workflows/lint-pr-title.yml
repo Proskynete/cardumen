@@ -1,0 +1,50 @@
+name: "📝 PR title"
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  lint-pr-title:
+    name: Conventional commit format
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🔍 Validate the title
+        id: lint_pr_title
+        uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # Same as the default, with the leading emoji the repo's commits carry.
+          headerPattern: '^(?:\S+\s)?(\w*)(?:\(([\w$.\-*/ ]*)\))?!?: (.*)$'
+          headerPatternCorrespondence: type, scope, subject
+          requireScope: false
+          ignoreLabels: |
+            bot
+            📦 Dependencies
+      - name: 💬 Explain the failure
+        if: failure()
+        uses: marocchino/sticky-pull-request-comment@v3
+        with:
+          header: pr-title-lint-error
+          message: |
+            Follow [Conventional Commits](https://www.conventionalcommits.org/) with the repo's emoji:
+            `<emoji> type(scope): description`, lowercase and with no trailing period. In English.
+
+            **Examples from this repo**:
+            - `🐛 fix(notify): push when the window is focused but nobody touched the Mac`
+            - `📝 docs: re-record the README demo with the current features`
+            - `👷 ci: run clippy and tests on every PR and push to main`
+
+            **Types**: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `ci`, `build`, `revert`
+
+            **Detail**: ${{ steps.lint_pr_title.outputs.error_message }}
+      - name: ✅ Delete the comment
+        if: success()
+        uses: marocchino/sticky-pull-request-comment@v3
+        with:
+          header: pr-title-lint-error
+          delete: true
