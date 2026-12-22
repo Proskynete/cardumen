@@ -23,7 +23,7 @@ mod welcome;
 mod worktree;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -116,7 +116,7 @@ fn grid_size(r: Rect, s: f32, cw: f32, ch: f32) -> WindowSize {
 }
 
 /// Environment for a pane's shell: how `cardumen-status` reaches this app and pane.
-fn pane_env(socket: &PathBuf, id: PaneId) -> Vec<(String, String)> {
+fn pane_env(socket: &Path, id: PaneId) -> Vec<(String, String)> {
     vec![("CARDUMEN_SOCKET".to_string(), socket.to_string_lossy().into_owned()), ("CARDUMEN_PANE".to_string(), id.to_string())]
 }
 
@@ -459,12 +459,11 @@ impl State {
         for t in 0..self.tabs.list.len() {
             for (id, rect) in self.tab_layout(t).0 {
                 let size = self.grid_size(rect);
-                if let Some(p) = self.panes.get_mut(&id) {
-                    if p.rect != rect {
+                if let Some(p) = self.panes.get_mut(&id)
+                    && p.rect != rect {
                         p.rect = rect;
                         p.session.resize(size);
                     }
-                }
             }
         }
         self.update_title();
@@ -913,15 +912,14 @@ impl State {
         let mut lines = text.as_ref().map(|t| self.wrap_md(t, body_px, tw - 24.0 * s)).unwrap_or_default();
         let cut = lines.len() > 8;
         lines.truncate(8);
-        if cut {
-            if let Some(l) = lines.last_mut() {
+        if cut
+            && let Some(l) = lines.last_mut() {
                 let x = l.last().map_or(0.0, |w| {
                     let (face, bold) = md_face(w.style);
                     w.x + self.fonts.run(&w.text, face, body_px, bold).width
                 });
                 l.push(MdWord { x, text: "…".into(), style: markdown::Style::Plain, url: None });
             }
-        }
         let more_h = if cut { 24.0 * s } else { 0.0 };
         let card_h = 20.0 * s + lines.len() as f32 * line_h + if pill.is_some() { 24.0 * s } else { 0.0 } + more_h;
         out.push(Chrome::Round { rect: Rect { x: left, y, w: tw, h: card_h }, radius: 12.0 * s, color: CARD });
@@ -1183,7 +1181,7 @@ impl State {
         section_head(self, out, m, y, half, "Modelos", &format!("{} modelos", u.models_total), s);
         section_head(self, out, m + half + 2.0 * gap, y, half, "Proyectos", &format!("{} proyectos", u.projects_total), s);
         y += 30.0 * s;
-        self.usage_table(out, &models, Rect { x: m, y, w: half, h: h - y - 16.0 * s }, "tareas", |v| usage::human(v), theme::ACCENT);
+        self.usage_table(out, &models, Rect { x: m, y, w: half, h: h - y - 16.0 * s }, "tareas", usage::human, theme::ACCENT);
         self.usage_table(out, &u.projects, Rect { x: m + half + 2.0 * gap, y, w: half, h: h - y - 16.0 * s }, "tiempo", |v| usage::duration(v / 3600.0), mix(theme::FOREGROUND, GUTTER, 0.55));
     }
 
@@ -2249,6 +2247,7 @@ impl State {
     }
 
     /// Wrapped Markdown lines from (x, y) down; web links get an underline and a hit-box.
+    #[allow(clippy::too_many_arguments)]
     fn draw_md(&mut self, out: &mut Vec<Chrome>, lines: &[Vec<MdWord>], x: f32, mut y: f32, px: f32, line_h: f32, max_w: f32) {
         let s = self.scale();
         for l in lines {
@@ -2840,12 +2839,11 @@ impl State {
             let tw = self.fonts.run(&title, Face::Sans, px, true).width.min(max - x);
             out.push(label(x, hy, title, Face::Sans, px, true, theme::FOREGROUND, max - x));
             x += tw + 10.0 * s;
-            if let Some(branch) = self.panes.get(&id).and_then(|p| p.ctx.as_ref()).and_then(|c| c.branch.clone()) {
-                if x + 40.0 * s < max {
+            if let Some(branch) = self.panes.get(&id).and_then(|p| p.ctx.as_ref()).and_then(|c| c.branch.clone())
+                && x + 40.0 * s < max {
                     out.push(label(x, hy + s, "\u{e0a0}".into(), Face::Mono, 11.0 * s, false, theme::MUTED, 14.0 * s));
                     out.push(label(x + 14.0 * s, hy + s, branch, Face::Sans, 11.5 * s, false, theme::MUTED, max - x - 14.0 * s));
                 }
-            }
             let cx = r.x + r.w - close_w - 6.0 * s;
             out.push(label(cx + 6.0 * s, r.y + (HEADER_H * s - 14.0 * s * 1.3) / 2.0, "×".into(), Face::Sans, 14.0 * s, false, theme::MUTED, close_w));
             self.ui_hits.push((Rect { x: cx, y: r.y, w: close_w, h: HEADER_H * s }, UiHit::ClosePane(id)));
@@ -3344,8 +3342,8 @@ impl ApplicationHandler<UserEvent> for App {
             (saved, tabs, panes)
         });
         let mut prespawned = HashMap::new();
-        if let Some((saved, tabs, panes)) = &restored {
-            if let Some([cw, ch]) = saved.cell {
+        if let Some((saved, tabs, panes)) = &restored
+            && let Some([cw, ch]) = saved.cell {
                 let content = content_rect(window.inner_size(), scale, saved.sidebar, saved.panel);
                 let rects: HashMap<PaneId, Rect> = tabs
                     .list
@@ -3370,7 +3368,6 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-        }
         let fonts = Fonts::new(&self.config.font.family, self.config.font.size, scale);
         let renderer = Renderer::new(window.clone());
         let mut st = State {
@@ -3905,13 +3902,12 @@ impl ApplicationHandler<UserEvent> for App {
                         sel.update(point, side);
                     }
                     st.window.request_redraw();
-                } else if let Some((id, b)) = st.pressed_button {
-                    if st.panes.get(&id).is_some_and(|p| {
+                } else if let Some((id, b)) = st.pressed_button
+                    && st.panes.get(&id).is_some_and(|p| {
                         p.session.term.lock().mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
                     }) {
                         st.mouse_report(id, b, true, true);
                     }
-                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
@@ -4091,11 +4087,10 @@ impl ApplicationHandler<UserEvent> for App {
                             let _ = cb.set_text(text);
                         }
                     }
-                    if let Some((id, code)) = st.pressed_button.take() {
-                        if st.panes.contains_key(&id) {
+                    if let Some((id, code)) = st.pressed_button.take()
+                        && st.panes.contains_key(&id) {
                             st.mouse_report(id, code, false, false);
                         }
-                    }
                     return;
                 }
                 let Some(id) = st.pane_at(x, y) else { return };

@@ -872,7 +872,7 @@ mod tests {
         assert_eq!(open.list.iter().map(|p| p.number.as_str()).collect::<Vec<_>>(), ["#5", "#4", "#3"]);
         let gl = r#"[{"iid":9,"title":"a","state":"opened"},{"iid":8,"title":"b","state":"opened","draft":true}]"#;
         let open = parse_list(gl, glab_mr).unwrap();
-        assert_eq!((open.total, open.list[1].state.clone()), (2, PrState::Draft));
+        assert_eq!((open.total, open.list[1].state), (2, PrState::Draft));
         assert_eq!(parse_list("[]", gh_pr).unwrap(), OpenPrs::default());
     }
 
