@@ -27,7 +27,7 @@ jobs:
             📦 Dependencies
       - name: 💬 Explain the failure
         if: failure()
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: pr-title-lint-error
           message: |
@@ -44,7 +44,7 @@ jobs:
             **Detail**: ${{ steps.lint_pr_title.outputs.error_message }}
       - name: ✅ Delete the comment
         if: success()
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: pr-title-lint-error
           delete: true
