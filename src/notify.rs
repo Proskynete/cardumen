@@ -34,7 +34,12 @@ pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
     };
     if let Some(about) = about.map(str::trim).filter(|a| !a.is_empty()) {
         text.push('\n');
-        text.push_str(about);
+        // Telegram caps a message at 4096 characters; leave room for the header and footer.
+        let mut body: String = about.chars().take(3500).collect();
+        if body.len() < about.len() {
+            body.push('…');
+        }
+        text.push_str(&body);
     }
     text.push_str("\n\nResponde a este mensaje para escribirle a Claude.");
     text
@@ -44,6 +49,16 @@ pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
 pub fn about(hook: &Value) -> Option<String> {
     let input = &hook["tool_input"];
     let short = |s: &str| -> String { s.lines().next().unwrap_or("").chars().take(140).collect() };
+    // AskUserQuestion: the question and its options, so the phone knows what "Aprobar" picks.
+    if let Some(q) = input["questions"][0]["question"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
+        let mut out: String = q.chars().take(1000).collect();
+        let options: Vec<&str> = input["questions"][0]["options"].as_array().map(|o| o.iter().filter_map(|x| x["label"].as_str()).collect()).unwrap_or_default();
+        if !options.is_empty() {
+            out.push_str("\nOpciones: ");
+            out.push_str(&options.join(" · "));
+        }
+        return Some(out);
+    }
     if let Some(d) = input["description"].as_str().map(str::trim).filter(|d| !d.is_empty()) {
         return Some(short(d));
     }
@@ -358,6 +373,18 @@ mod tests {
         assert_eq!(hook(json!({"tool_input": {"command": "rm -rf x", "description": "Borra el build\nviejo"}})), Some("Borra el build".into()));
         assert_eq!(hook(json!({"tool_input": {"file_path": "/Users/x/proj/src/main.rs", "old_string": "secret"}})), Some("Archivo: main.rs".into()));
         assert_eq!(hook(json!({"tool_input": {"command": "ls"}})), None);
+        let q = json!({"tool_input": {"questions": [{"question": "¿Cuál Chrome?", "options": [{"label": "Browser 1", "description": "x"}, {"label": "Otro"}]}]}});
+        assert_eq!(hook(q), Some("¿Cuál Chrome?\nOpciones: Browser 1 · Otro".into()));
+        assert_eq!(hook(json!({"tool_input": {"questions": [{"question": "¿Sigo?"}]}})), Some("¿Sigo?".into()));
+    }
+
+    #[test]
+    fn done_carries_claudes_last_message() {
+        let m = message("api", None, Some("Terminé. ¿Apruebas el diseño así?"));
+        assert_eq!(m, "✅ Cardumen · api\nLista\nTerminé. ¿Apruebas el diseño así?\n\nResponde a este mensaje para escribirle a Claude.");
+        let long = "á".repeat(4000);
+        let m = message("api", None, Some(&long));
+        assert!(m.chars().count() < 4096 && m.contains('…'));
     }
 
     #[test]

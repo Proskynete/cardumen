@@ -83,7 +83,7 @@ Opcional, en `~/.config/cardumen/config.toml`. [`config.example.toml`](config.ex
 
 ### Avisos al teléfono (Telegram)
 
-Cuando una sesión te espera y Cardumen no está al frente (o está al frente pero no tocaste teclado ni mouse en todo ese rato), después de `after` segundos (60 por defecto) te llega un mensaje con la pestaña, la herramienta y la descripción que escribió Claude, por ejemplo "Te espera: Bash" / "Corre los tests". Nunca lleva el comando, que puede tener secretos.
+Cuando una sesión te espera y Cardumen no está al frente (o está al frente pero no tocaste teclado ni mouse en todo ese rato), después de `after` segundos (60 por defecto) te llega un mensaje con la pestaña, la herramienta y la descripción que escribió Claude, por ejemplo "Te espera: Bash" / "Corre los tests". Si Claude te hace una pregunta (AskUserQuestion), llega la pregunta con sus opciones. Nunca lleva el comando, que puede tener secretos. Con `done = true` también avisa cuando termina un turno, con el último mensaje de Claude debajo.
 
 Desde el chat puedes:
 
