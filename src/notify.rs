@@ -45,6 +45,84 @@ pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
     text
 }
 
+/// The push as Telegram HTML: bold header, italic footer, Claude's Markdown in between.
+pub fn html_message(text: &str) -> String {
+    let (head, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let (body, foot) = rest.rsplit_once("\n\n").unwrap_or((rest, ""));
+    let mut out = format!("<b>{}</b>\n{}", escape(head), html(body));
+    if !foot.is_empty() {
+        out.push_str(&format!("\n\n<i>{}</i>", escape(foot)));
+    }
+    out
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Claude's Markdown as the subset of HTML Telegram renders: fenced code, headings and
+/// `**bold**` as <b>, `code` as <code>, bullets as •. Unmatched markers stay as typed.
+pub fn html(md: &str) -> String {
+    let mut out = String::new();
+    let mut fence: Option<String> = None;
+    for line in md.lines() {
+        if let Some(code) = fence.as_mut() {
+            if line.trim_start().starts_with("```") {
+                out.push_str(&format!("<pre>{}</pre>\n", code.trim_end()));
+                fence = None;
+            } else {
+                code.push_str(&escape(line));
+                code.push('\n');
+            }
+            continue;
+        }
+        if line.trim_start().starts_with("```") {
+            fence = Some(String::new());
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if let Some(h) = trimmed.strip_prefix('#').map(|h| h.trim_start_matches('#')).filter(|h| h.starts_with(' ')) {
+            out.push_str(&format!("<b>{}</b>\n", inline(h.trim())));
+        } else if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(&format!("{indent}• {}\n", inline(item)));
+        } else {
+            out.push_str(&inline(line));
+            out.push('\n');
+        }
+    }
+    if let Some(code) = fence {
+        out.push_str(&format!("<pre>{}</pre>\n", code.trim_end()));
+    }
+    out.trim_end().to_string()
+}
+
+/// `code` spans first (their content is kept verbatim), then **bold** in the text between.
+fn inline(line: &str) -> String {
+    let mut out = String::new();
+    let parts: Vec<&str> = line.split('`').collect();
+    let paired = parts.len() % 2 == 1;
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 1 && paired {
+            out.push_str(&format!("<code>{}</code>", escape(part)));
+        } else {
+            if i % 2 == 1 {
+                out.push('`');
+            }
+            out.push_str(&bold(part));
+        }
+    }
+    out
+}
+
+fn bold(text: &str) -> String {
+    let parts: Vec<&str> = text.split("**").collect();
+    if parts.len().is_multiple_of(2) {
+        return escape(text);
+    }
+    parts.iter().enumerate().map(|(i, p)| if i % 2 == 1 { format!("<b>{}</b>", escape(p)) } else { escape(p) }).collect()
+}
+
 /// What the push says the call is about: Claude's `description`, else the file name.
 pub fn about(hook: &Value) -> Option<String> {
     let input = &hook["tool_input"];
@@ -195,11 +273,22 @@ fn spawn_call(bot: Bot, method: &'static str, params: Vec<(&'static str, String)
 pub fn send(cfg: &NotifyConfig, proxy: EventLoopProxy<UserEvent>, pane: PaneId, since: Instant, text: String, buttons: bool) {
     let Some(bot) = bot(cfg) else { return };
     let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
-        let mut params = vec![("chat_id", bot.chat.clone()), ("text", text)];
+        let mut params = vec![("chat_id", bot.chat.clone()), ("text", html_message(&text)), ("parse_mode", "HTML".into())];
         if buttons {
             params.push(("reply_markup", keyboard().to_string()));
         }
-        match call(&bot, "sendMessage", &params, 10) {
+        let mut sent = call(&bot, "sendMessage", &params, 10);
+        if matches!(&sent, Err(e) if e.contains("parse entities")) {
+            // Markdown Telegram could not read as HTML: send it as typed.
+            log("telegram: HTML rechazado, va en texto plano");
+            params.truncate(1);
+            params.push(("text", text));
+            if buttons {
+                params.push(("reply_markup", keyboard().to_string()));
+            }
+            sent = call(&bot, "sendMessage", &params, 10);
+        }
+        match sent {
             Ok(msg) => {
                 log("telegram: ok");
                 if let Some(id) = msg["message_id"].as_i64() {
@@ -379,12 +468,35 @@ mod tests {
     }
 
     #[test]
+    fn markdown_becomes_telegram_html() {
+        assert_eq!(html("Hola **mundo** y `a < b`"), "Hola <b>mundo</b> y <code>a &lt; b</code>");
+        assert_eq!(html("## Título\n- uno\n  - dos **x**\n1. tres"), "<b>Título</b>\n• uno\n  • dos <b>x</b>\n1. tres");
+        assert_eq!(html("```rust\nlet x = 1 && 2;\n```\nfin"), "<pre>let x = 1 &amp;&amp; 2;</pre>\nfin");
+        assert_eq!(html("sin cerrar `x y **z"), "sin cerrar `x y **z", "unmatched markers stay literal");
+        assert_eq!(html("`**no bold**`"), "<code>**no bold**</code>");
+        let m = html_message("✅ Cardumen · api\nLista\nTerminé **todo**.\n\nResponde a este mensaje para escribirle a Claude.");
+        assert_eq!(m, "<b>✅ Cardumen · api</b>\nLista\nTerminé <b>todo</b>.\n\n<i>Responde a este mensaje para escribirle a Claude.</i>");
+    }
+
+    #[test]
     fn done_carries_claudes_last_message() {
         let m = message("api", None, Some("Terminé. ¿Apruebas el diseño así?"));
         assert_eq!(m, "✅ Cardumen · api\nLista\nTerminé. ¿Apruebas el diseño así?\n\nResponde a este mensaje para escribirle a Claude.");
         let long = "á".repeat(4000);
         let m = message("api", None, Some(&long));
         assert!(m.chars().count() < 4096 && m.contains('…'));
+    }
+
+    /// `cargo test real_push -- --ignored`: one HTML push to the configured chat.
+    #[test]
+    #[ignore = "sends a real Telegram message with ~/.config/cardumen/config.toml"]
+    fn real_push() {
+        let bot = bot(&crate::config::load().notify).expect("[notify] configured");
+        let md = "Prueba de **HTML** desde `cargo test`.\n\n## Qué cambia\n- Negrita, `código` y a < b & c\n- Bloque:\n```sh\ncargo test real_push -- --ignored\n```\n¿Se ve bien?";
+        let text = message("prueba", None, Some(md));
+        let params = [("chat_id", bot.chat.clone()), ("text", html_message(&text)), ("parse_mode", "HTML".into())];
+        let sent = call(&bot, "sendMessage", &params, 10);
+        assert!(sent.is_ok(), "{sent:?}");
     }
 
     #[test]

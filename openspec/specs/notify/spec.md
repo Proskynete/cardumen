@@ -15,7 +15,7 @@ Pushes SHALL be off unless both `telegram_token` (a bot token, `<digits>:<letter
 - **THEN** no network request is made
 
 ### Requirement: Push when a session waits
-When a pane's Claude session changes to waiting, the system SHALL wait `after` seconds. If the same pane is still in that same waiting state and the user is away (the Cardumen window is not focused, or no key, mouse or trackpad input reached macOS during the whole delay), the system SHALL send one Telegram `sendMessage` with the title "Cardumen · <tab name>", the line "Te espera: <tool>", and a short description: for AskUserQuestion, the question and its option labels; otherwise the `description` Claude Code gives for the tool call when there is one, else the name of the file it touches. The command and other arguments SHALL never be sent. A waiting push SHALL carry the buttons "✅ Aprobar" and "❌ Rechazar". The bot token SHALL NOT appear in any process's command-line arguments. With `done` enabled, a turn that ends while the window is not focused SHALL push "Lista" after the same delay if the pane is still done, followed by Claude's last message of that turn (its text, not tool calls), cut at 3500 characters so the push fits Telegram's limit. A session SHALL get at most one push per waiting or done state. The request SHALL run off the UI thread with a 10-second timeout, and failures SHALL be ignored.
+When a pane's Claude session changes to waiting, the system SHALL wait `after` seconds. If the same pane is still in that same waiting state and the user is away (the Cardumen window is not focused, or no key, mouse or trackpad input reached macOS during the whole delay), the system SHALL send one Telegram `sendMessage` with the title "Cardumen · <tab name>", the line "Te espera: <tool>", and a short description: for AskUserQuestion, the question and its option labels; otherwise the `description` Claude Code gives for the tool call when there is one, else the name of the file it touches. The command and other arguments SHALL never be sent. A waiting push SHALL carry the buttons "✅ Aprobar" and "❌ Rechazar". The bot token SHALL NOT appear in any process's command-line arguments. With `done` enabled, a turn that ends while the window is not focused SHALL push "Lista" after the same delay if the pane is still done, followed by Claude's last message of that turn (its text, not tool calls), cut at 3500 characters so the push fits Telegram's limit. A session SHALL get at most one push per waiting or done state. Pushes SHALL go as Telegram HTML: the title in bold, the closing hint in italics, and Claude's Markdown mapped to the tags Telegram renders (fenced code to <pre>, `code` to <code>, **bold** and headings to <b>, list dashes to •) with <, > and & escaped; a marker without its pair SHALL stay as typed. If Telegram rejects the HTML, the same push SHALL be sent again as plain text. The request SHALL run off the UI thread with a 10-second timeout, and failures SHALL be ignored.
 
 The delay SHALL run even while macOS would put a background Cardumen to sleep: the bundle SHALL opt out of App Nap.
 
@@ -30,6 +30,10 @@ The delay SHALL run even while macOS would put a background Cardumen to sleep: t
 #### Scenario: Turn ends with a question
 - **WHEN** `done = true` and the turn in "api" ends with the message "Terminé. ¿Apruebas el diseño así?" while the user is away
 - **THEN** the push reads "Lista" followed by "Terminé. ¿Apruebas el diseño así?"
+
+#### Scenario: Markdown in the message
+- **WHEN** the turn ends with "Listo. Corre `cargo test` y mira **src/main.rs** (a < b)."
+- **THEN** the phone shows "cargo test" as code, "src/main.rs" in bold and "a < b" as typed
 
 #### Scenario: Answered in time
 - **WHEN** the user approves the request 20 seconds after it appeared
