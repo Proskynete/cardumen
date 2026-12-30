@@ -575,7 +575,7 @@ pub fn human(n: f64) -> String {
 /// "+387%" style change; `None` when there is nothing to compare.
 pub fn delta(k: &Kpi) -> Option<f64> {
     let prev = k.prev?;
-    (prev > 0.0).then(|| (k.value - prev) / prev * 100.0)
+    (prev > 0.0).then_some((k.value - prev) / prev * 100.0)
 }
 
 #[cfg(test)]

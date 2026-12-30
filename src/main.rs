@@ -9,6 +9,7 @@ mod input;
 mod layout;
 mod links;
 mod markdown;
+mod menu;
 mod notify;
 mod prs;
 mod renderer;
@@ -46,6 +47,7 @@ use font::Fonts;
 use layout::{Arrow, Dir, PaneId, Rect, Tabs};
 use font::Face;
 use renderer::{Chrome, Frame, Renderer};
+use menu::Action;
 use session::{Listener, Session, UserEvent};
 use theme::Rgb;
 
@@ -394,6 +396,8 @@ struct App {
     state: Option<State>,
     /// Launch time while `CARDUMEN_STARTUP_LOG` asks for the first-frame time; cleared once printed.
     startup_log: Option<Instant>,
+    /// The menu bar, kept for the app's lifetime.
+    menu: Option<muda::Menu>,
 }
 
 impl State {
@@ -2590,7 +2594,7 @@ impl State {
     }
 
     /// Switcher keys; nothing reaches the pane while it is open.
-    fn switcher_key(&mut self, key: &Key, plain: &Key, text: Option<&str>, event_loop: &ActiveEventLoop) {
+    fn switcher_key(&mut self, key: &Key, text: Option<&str>) {
         let n = self.switcher_items().len();
         let Some(sw) = self.switcher.as_mut() else { return };
         match key {
@@ -2601,18 +2605,6 @@ impl State {
                 self.switcher_open(i);
             }
             Key::Named(NamedKey::Escape) => self.switcher = None,
-            _ if self.mods.super_key() => match plain {
-                Key::Character(c) if c.as_str() == "p" => self.switcher = None,
-                Key::Character(c) if c.as_str() == "q" => event_loop.exit(),
-                Key::Character(c) if c.as_str() == "v" => {
-                    let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()).unwrap_or_default();
-                    if let Some(sw) = self.switcher.as_mut() {
-                        sw.query.push_str(text.lines().next().unwrap_or(""));
-                        sw.sel = 0;
-                    }
-                }
-                _ => {}
-            },
             _ => {
                 let before = sw.query.clone();
                 input::edit_line(&mut sw.query, key, text, self.mods);
@@ -3198,36 +3190,12 @@ impl State {
             }
             _ => {}
         }
+        if let Some(a) = key_action(plain, m) {
+            self.act(a, event_loop);
+            return true;
+        }
         let Key::Character(c) = plain else { return false };
-        match c.to_lowercase().as_str() {
-            "c" => self.copy(),
-            "v" => self.paste(),
-            "q" => event_loop.exit(),
-            "t" => self.new_tab(),
-            "w" => {
-                if self.close_pane(self.focused_id()) {
-                    event_loop.exit();
-                }
-            }
-            "d" => self.split(if m.shift_key() { Dir::Down } else { Dir::Right }),
-            "f" => self.toggle_search(),
-            "p" => self.toggle_switcher(),
-            "j" => self.jump_waiting(),
-            "r" if m.shift_key() => self.start_rename(self.tabs.active),
-            "b" => {
-                self.sidebar = !self.sidebar;
-                self.relayout();
-            }
-            "i" => {
-                self.panel = !self.panel;
-                self.relayout();
-            }
-            "u" => self.toggle_usage(),
-            "g" => self.toggle_diff(),
-            "e" => self.toggle_prs(),
-            "=" | "+" => self.set_font_size(self.font_points + 1.0),
-            "-" => self.set_font_size(self.font_points - 1.0),
-            "0" => self.set_font_size(self.config.font.size),
+        match c.as_str() {
             d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => {
                 self.tabs.select(d.parse::<usize>().unwrap() - 1);
                 self.after_tab_change();
@@ -3239,6 +3207,97 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    /// Run a menu action, respecting what the UI is showing: the menu's key
+    /// equivalents reach AppKit before winit, so this gate replaces the one the
+    /// keyboard handler used to have per mode.
+    fn act(&mut self, action: Action, event_loop: &ActiveEventLoop) {
+        use Action::*;
+        match action {
+            Quit => return event_loop.exit(),
+            Settings | HelpShortcuts | HelpRepo | HelpIssue => {}
+            _ if self.usage_open => {
+                if action == Usage {
+                    self.toggle_usage();
+                }
+                return;
+            }
+            _ if self.renaming.is_some() || self.pending_paste.is_some() => return,
+            _ if self.switcher.is_some() => {
+                match action {
+                    Switcher => self.switcher = None,
+                    Paste => {
+                        let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()).unwrap_or_default();
+                        if let Some(sw) = self.switcher.as_mut() {
+                            sw.query.push_str(text.lines().next().unwrap_or(""));
+                            sw.sel = 0;
+                        }
+                    }
+                    _ => {}
+                }
+                self.window.request_redraw();
+                return;
+            }
+            _ if self.search.is_some() => {
+                match action {
+                    Find => self.toggle_search(),
+                    Paste => {
+                        let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()).unwrap_or_default();
+                        if let Some(s) = self.search.as_mut() {
+                            s.query.push_str(text.lines().next().unwrap_or(""));
+                        }
+                        self.search_step(Direction::Left, false);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            // Pasting into a shell hidden behind the diff, file or PR view.
+            Paste if self.overlay() => return,
+            _ => {}
+        }
+        match action {
+            Copy => self.copy(),
+            Paste => self.paste(),
+            NewTab => self.new_tab(),
+            ClosePane => {
+                if self.close_pane(self.focused_id()) {
+                    event_loop.exit();
+                }
+            }
+            SplitRight => self.split(Dir::Right),
+            SplitDown => self.split(Dir::Down),
+            Find => self.toggle_search(),
+            Switcher => self.toggle_switcher(),
+            JumpWaiting => self.jump_waiting(),
+            Rename => self.start_rename(self.tabs.active),
+            Sidebar => {
+                self.sidebar = !self.sidebar;
+                self.relayout();
+            }
+            Panel => {
+                self.panel = !self.panel;
+                self.relayout();
+            }
+            Usage => self.toggle_usage(),
+            Diff => self.toggle_diff(),
+            Prs => self.toggle_prs(),
+            FontBigger => self.set_font_size(self.font_points + 1.0),
+            FontSmaller => self.set_font_size(self.font_points - 1.0),
+            FontReset => self.set_font_size(self.config.font.size),
+            Settings => {
+                let Some(p) = config::path() else { return };
+                // shortcut: a missing config opens the folder; bundle.sh --install creates the file.
+                let mut open = std::process::Command::new("open");
+                if p.exists() { open.arg("-t").arg(&p) } else { open.arg(p.parent().unwrap_or(&p)) };
+                let _ = open.spawn();
+            }
+            HelpShortcuts => links::open(concat!(env!("CARGO_PKG_REPOSITORY"), "#atajos")),
+            HelpRepo => links::open(env!("CARGO_PKG_REPOSITORY")),
+            HelpIssue => links::open(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new")),
+            Quit => {}
+        }
     }
 
     fn start_rename(&mut self, i: usize) {
@@ -3314,6 +3373,39 @@ impl State {
     }
 }
 
+/// Cmd+<key> as a menu action; None for keys that stay keyboard-only.
+fn key_action(plain: &Key, mods: ModifiersState) -> Option<Action> {
+    use Action::*;
+    if !mods.super_key() || mods.alt_key() || mods.control_key() {
+        return None;
+    }
+    let Key::Character(c) = plain else { return None };
+    let shift = mods.shift_key();
+    Some(match c.to_lowercase().as_str() {
+        "c" => Copy,
+        "v" => Paste,
+        "q" => Quit,
+        "t" => NewTab,
+        "w" => ClosePane,
+        "d" if shift => SplitDown,
+        "d" => SplitRight,
+        "f" => Find,
+        "p" => Switcher,
+        "j" => JumpWaiting,
+        "r" if shift => Rename,
+        "b" => Sidebar,
+        "i" => Panel,
+        "u" => Usage,
+        "g" => Diff,
+        "e" => Prs,
+        "=" | "+" => FontBigger,
+        "-" => FontSmaller,
+        "0" => FontReset,
+        "," => Settings,
+        _ => return None,
+    })
+}
+
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
@@ -3331,6 +3423,7 @@ impl ApplicationHandler<UserEvent> for App {
                 config::MetaOption::Right => OptionAsAlt::OnlyRight,
             });
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        self.menu = Some(menu::install());
         // Without IME, macOS dead keys (´ + e) never compose into é.
         window.set_ime_allowed(true);
         // Shells first: their dotfiles take longer than loading fonts and the GPU, so
@@ -3547,6 +3640,12 @@ impl ApplicationHandler<UserEvent> for App {
                 st.remote_reply(reply);
                 return;
             }
+            UserEvent::Menu(id) => {
+                if let Some(a) = Action::from_id(&id) {
+                    st.act(a, event_loop);
+                }
+                return;
+            }
             UserEvent::RemoteType(pane, text) => {
                 st.type_prompt(pane, &text);
                 return;
@@ -3754,18 +3853,13 @@ impl ApplicationHandler<UserEvent> for App {
                 st.window.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(a) = key_action(&event.key_without_modifiers(), st.mods) {
+                    st.act(a, event_loop);
+                    return;
+                }
                 if st.usage_open {
                     if event.logical_key == Key::Named(NamedKey::Escape) {
                         st.toggle_usage();
-                    } else if st.mods.super_key() {
-                        let plain = event.key_without_modifiers();
-                        if let Key::Character(c) = &plain {
-                            match c.as_str() {
-                                "u" => st.toggle_usage(),
-                                "q" => event_loop.exit(),
-                                _ => {}
-                            }
-                        }
                     }
                     return;
                 }
@@ -3788,34 +3882,16 @@ impl ApplicationHandler<UserEvent> for App {
                             st.send_paste(id, &text, false);
                         }
                         Key::Named(NamedKey::Escape) => st.pending_paste = None,
-                        Key::Character(c) if st.mods.super_key() && c.as_str() == "q" => event_loop.exit(),
                         _ => {}
                     }
                     st.window.request_redraw();
                     return;
                 }
                 if st.switcher.is_some() {
-                    let plain = event.key_without_modifiers();
-                    st.switcher_key(&event.logical_key, &plain, event.text.as_deref(), event_loop);
+                    st.switcher_key(&event.logical_key, event.text.as_deref());
                     return;
                 }
                 if st.search.is_some() {
-                    let plain = event.key_without_modifiers();
-                    if st.mods.super_key() {
-                        match &plain {
-                            Key::Character(c) if c.as_str() == "f" => st.toggle_search(),
-                            Key::Character(c) if c.as_str() == "v" => {
-                                let text = st.clipboard.as_mut().and_then(|cb| cb.get_text().ok()).unwrap_or_default();
-                                if let Some(s) = st.search.as_mut() {
-                                    s.query.push_str(text.lines().next().unwrap_or(""));
-                                }
-                                st.search_step(Direction::Left, false);
-                            }
-                            Key::Character(c) if c.as_str() == "q" => event_loop.exit(),
-                            _ => {}
-                        }
-                        return;
-                    }
                     let Some(s) = st.search.as_mut() else { return };
                     let before = s.query.clone();
                     match input::edit_line(&mut s.query, &event.logical_key, event.text.as_deref(), st.mods) {
@@ -3830,10 +3906,8 @@ impl ApplicationHandler<UserEvent> for App {
                 if st.overlay() {
                     let plain = event.key_without_modifiers();
                     if st.mods.super_key() {
-                        // Cmd shortcuts still work, except pasting into a hidden shell.
-                        if !matches!(&plain, Key::Character(c) if c.as_str() == "v") {
-                            st.shortcut(&event.logical_key, &plain, event.physical_key, event_loop);
-                        }
+                        // Tab and pane keys that are not in the menu; act() gates the rest.
+                        st.shortcut(&event.logical_key, &plain, event.physical_key, event_loop);
                     } else if st.diff.is_some() {
                         st.diff_key(&event.logical_key, event.text.as_deref());
                     } else if st.doc.is_some() {
@@ -4458,12 +4532,13 @@ fn main() {
     let config = config::load();
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("event loop");
     let proxy = event_loop.create_proxy();
+    menu::forward(proxy.clone());
     let socket = status::socket_path();
     if let Err(e) = status::listen(socket.clone(), proxy.clone()) {
         eprintln!("cardumen: status socket unavailable ({e}); the sidebar will not show Claude Code states");
     }
     let startup_log = std::env::var_os("CARDUMEN_STARTUP_LOG").map(|_| started);
-    let mut app = App { socket: socket.clone(), config, proxy, state: None, startup_log };
+    let mut app = App { socket: socket.clone(), config, proxy, state: None, startup_log, menu: None };
     event_loop.run_app(&mut app).expect("run");
     let _ = std::fs::remove_file(socket);
 }
@@ -4471,6 +4546,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_action_maps_cmd_keys() {
+        use menu::Action;
+        let cmd = ModifiersState::SUPER;
+        let shift = ModifiersState::SUPER | ModifiersState::SHIFT;
+        let k = |s: &str| Key::Character(s.into());
+        assert_eq!(key_action(&k("t"), cmd), Some(Action::NewTab));
+        assert_eq!(key_action(&k("d"), cmd), Some(Action::SplitRight));
+        assert_eq!(key_action(&k("d"), shift), Some(Action::SplitDown));
+        assert_eq!(key_action(&k("r"), cmd), None);
+        assert_eq!(key_action(&k("r"), shift), Some(Action::Rename));
+        assert_eq!(key_action(&k(","), cmd), Some(Action::Settings));
+        assert_eq!(key_action(&k("="), cmd), Some(Action::FontBigger));
+        assert_eq!(key_action(&k("+"), cmd), Some(Action::FontBigger));
+        assert_eq!(key_action(&k("1"), cmd), None);
+        assert_eq!(key_action(&k("t"), ModifiersState::empty()), None);
+    }
 
     #[test]
     fn grid_from_saved_cell_matches_live_layout() {
