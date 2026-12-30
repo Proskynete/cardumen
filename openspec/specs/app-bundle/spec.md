@@ -32,3 +32,14 @@ When `SHELL` is empty, the system SHALL use the user's login shell from the user
 - **WHEN** Cardumen is opened from the Dock without `LANG` in its environment
 - **THEN** `echo $LANG` in the shell prints `en_US.UTF-8` and accented characters render correctly
 
+
+### Requirement: Versioning
+The version SHALL be decided by the conventional PR titles that land on `main` as squash commits, not by hand. On every push to `main`, release-please SHALL keep a release PR open with the next version in `Cargo.toml` and `Cargo.lock` and the CHANGELOG grouped by type; merging it SHALL create the tag `vX.Y.Z` and the GitHub release. Before 1.0, a `feat` SHALL bump the minor and a `fix` the patch. PR titles SHALL carry no emoji, because release-please cannot parse one; commits inside a branch may.
+
+#### Scenario: Feature lands
+- **WHEN** a PR titled `feat(menu): …` is squash-merged into `main` while the version is 0.1.0
+- **THEN** the release PR proposes 0.2.0 and lists the change under "🚀 Novedades"
+
+#### Scenario: Release PR merged
+- **WHEN** the release PR for 0.2.0 is merged
+- **THEN** `main` is tagged `v0.2.0`, a GitHub release exists, and `scripts/bundle.sh` builds an app that reports 0.2.0

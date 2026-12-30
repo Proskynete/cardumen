@@ -18,26 +18,28 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # Same as the default, with the leading emoji the repo's commits carry.
-          headerPattern: '^(?:\S+\s)?(\w*)(?:\(([\w$.\-*/ ]*)\))?!?: (.*)$'
-          headerPatternCorrespondence: type, scope, subject
+          # No emoji: the title becomes the squash commit release-please parses.
           requireScope: false
           ignoreLabels: |
             bot
             📦 Dependencies
+            autorelease: pending
       - name: 💬 Explain the failure
         if: failure()
         uses: marocchino/sticky-pull-request-comment@v4
         with:
           header: pr-title-lint-error
           message: |
-            Follow [Conventional Commits](https://www.conventionalcommits.org/) with the repo's emoji:
-            `<emoji> type(scope): description`, lowercase and with no trailing period. In English.
+            Follow [Conventional Commits](https://www.conventionalcommits.org/), without the emoji:
+            `type(scope): description`, lowercase and with no trailing period. In English.
+            The title becomes the squash commit on `main`, and release-please reads it to
+            decide the next version; an emoji in front makes it unparseable. Commits inside
+            the branch can keep the emoji.
 
             **Examples from this repo**:
-            - `🐛 fix(notify): push when the window is focused but nobody touched the Mac`
-            - `📝 docs: re-record the README demo with the current features`
-            - `👷 ci: run clippy and tests on every PR and push to main`
+            - `fix(notify): push when the window is focused but nobody touched the Mac`
+            - `docs: re-record the README demo with the current features`
+            - `ci: run clippy and tests on every PR and push to main`
 
             **Types**: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `ci`, `build`, `revert`
 

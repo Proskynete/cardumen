@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "c49caef6646c7508d84d1af3c980dd3e2585743b",
+  "packages": {
+    ".": {
+      "release-type": "rust",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "changelog-sections": [
+        { "type": "feat", "section": "🚀 Novedades" },
+        { "type": "fix", "section": "🐛 Correcciones" },
+        { "type": "perf", "section": "⚡ Rendimiento" },
+        { "type": "refactor", "section": "🔧 Mantenimiento" },
+        { "type": "docs", "section": "📚 Documentación" },
+        { "type": "test", "section": "🧪 Pruebas" },
+        { "type": "build", "section": "📦 Dependencias" },
+        { "type": "ci", "section": "🚀 CI/CD" },
+        { "type": "style", "section": "💅 Estilo", "hidden": true },
+        { "type": "chore", "section": "🔧 Mantenimiento", "hidden": true }
+      ]
+    }
+  },
+  "pull-request-header": "Esta rama corta la versión. Al mergearla se crea el tag y el release de GitHub; la app se sigue instalando con `scripts/bundle.sh --install`.\n\nNo le cambies el título ni la rama a mano: release-please saca la VERSIÓN del título y el COMPONENTE del nombre de la rama. Si dejan de casar, el release no se crea y queda un «untagged, merged release PRs outstanding» que solo se desatasca cortando el tag a mano."
+}
