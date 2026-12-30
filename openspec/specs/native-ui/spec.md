@@ -35,3 +35,14 @@ The panel SHALL have a title and a Resumen / Cambios switch. Resumen SHALL draw 
 - **WHEN** the user clicks "Cambios"
 - **THEN** the panel lists the changed files instead of the summary
 
+
+### Requirement: Menu bar
+The app SHALL install a macOS menu bar with the menus Cardumen, Archivo, Edición, Ver, Ventana and Ayuda. Every action that has a Cmd shortcut listed in the README's Atajos table, except tab numbers, tab moving, pane focus and Ctrl+Tab, SHALL appear as a menu item with that shortcut shown next to it, and SHALL run the same code as the key. "Acerca de Cardumen" SHALL show the crate version. Ventana SHALL be the system windows menu and Ayuda the system help menu (with the Help search field). Copiar, Pegar and Salir SHALL be the app's own items, not AppKit's, so pasting respects the open view and quitting saves the session.
+
+#### Scenario: Menu item while a view is open
+- **WHEN** the search box is open and the user picks Edición ▸ Pegar (or presses Cmd+V)
+- **THEN** the clipboard's first line goes into the search query, not the shell
+
+#### Scenario: Quit from the menu
+- **WHEN** the user picks Cardumen ▸ Salir de Cardumen
+- **THEN** the session file is saved before the app exits, as with Cmd+Q
