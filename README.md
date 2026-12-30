@@ -14,7 +14,8 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 
 - **Terminal rápida**: render por GPU (Metal vía wgpu), emulación VT completa (`alacritty_terminal`), Nerd Fonts, tu `zsh` tal cual (`.zshrc`, prompt y plugins). Copiar al seleccionar.
 - **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran (también desde el título del panel) y se cierran con `×`; paneles divididos que se anidan.
-- **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera* o está *lista*, desde hace cuánto y cuánto contexto lleva usado. Si una te espera mientras estás en otra app, el ícono del Dock rebota.
+- **Barra de menús nativa**: Archivo, Edición, Ver, Ventana y Ayuda con cada acción y su atajo al lado, búsqueda de Ayuda incluida; *Acerca de Cardumen* muestra la versión y *Ajustes…* abre tu `config.toml`.
+- **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera* o está *lista*, desde hace cuánto y cuánto contexto lleva usado. Si una te espera mientras estás en otra app, el ícono del Dock rebota y muestra cuántas te esperan.
 - **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje (clic para verlo completo), el contexto usado y los tokens generados, el PR/MR y qué cambió en el código.
 - **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
 - **Diff completo con comentarios para Claude** (Cmd+G): eliges líneas, las comentas y Cardumen le manda todos los comentarios a la sesión de Claude como un solo prompt.
@@ -28,7 +29,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 
 ## Liviana y privada
 
-- ~47 MB de memoria con 5 pestañas y 6 paneles, menos de 0.5% de CPU en reposo y el primer frame en ~250 ms (Apple M2). A eso se suman las imágenes de la ventana, que dependen de la pantalla: ~34 MB en una Retina.
+- ~50 MB de memoria con 5 pestañas y 6 paneles, menos de 0.5% de CPU en reposo y el primer frame en ~280 ms (Apple M1). A eso se suman las imágenes de la ventana, que dependen de la pantalla: ~34 MB en una Retina.
 - `scripts/budget.sh` lo comprueba: abre Cardumen con 5 pestañas de prueba (sin tocar tu sesión) y falla si el primer frame pasa de 300 ms, la memoria de la app de 60 MB o la CPU en reposo de 0.5%, también con la ventana oculta. Las imágenes de la ventana las muestra aparte.
 - Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab` (cada 2 minutos por rama, y al abrir el dashboard) y, si los configuras, los avisos a tu bot de Telegram.
 - El trabajo pesado (git, transcripts, PRs) corre en threads aparte; el panel de uso lee 3.6 GB de transcripts la primera vez (~5 s) y después solo lo nuevo (~30 ms).
@@ -51,6 +52,10 @@ gh auth login                     # o: glab auth login
 La primera instalación también crea `~/.config/cardumen/config.toml` con todas las opciones comentadas, y cada instalación, nueva o actualización, deja al lado `config.example.toml` con la lista completa y al día (ver [Configuración](#configuración)).
 
 Para desarrollo: `cargo run --release`.
+
+### Versiones
+
+Los releases se cortan con [release-please](https://github.com/googleapis/release-please): en cada merge a `main` mantiene abierto un PR "chore(main): release X.Y.Z" con la versión en `Cargo.toml` y el [CHANGELOG](CHANGELOG.md), armados a partir de los títulos de los PRs (`feat` sube el minor, `fix` el patch). Al mergear ese PR nace el tag `vX.Y.Z` y el [release](https://github.com/Proskynete/cardumen/releases). Por eso el título de un PR va sin emoji y en formato convencional, `feat(menu): …`; los commits de la rama pueden llevarlo.
 
 ## Atajos
 
@@ -77,6 +82,7 @@ Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
 | Clic en la tarjeta de Claude | ver su último mensaje completo |
 | Cmd+C / Cmd+V | copiar / pegar (seleccionar también copia) |
 | Cmd+= / Cmd+- / Cmd+0 | tamaño de fuente |
+| Cmd+, | abrir `config.toml` |
 | Option+←/→, Cmd+←/→, Cmd+⌫ | palabra, inicio/fin de línea, borrar línea |
 
 ## Configuración
@@ -104,6 +110,6 @@ El token es un secreto: deja el archivo solo para ti (`chmod 600 ~/.config/cardu
 
 ## Cómo está hecho
 
-Rust, `winit` + `wgpu` (Metal) con un renderer propio, `alacritty_terminal` para la emulación y `cosmic-text` para las fuentes. Sin webview.
+Rust, `winit` + `wgpu` (Metal) con un renderer propio, `alacritty_terminal` para la emulación, `cosmic-text` para las fuentes y `muda` para la barra de menús. Sin webview.
 
 Lo construí con Claude Code y spec-driven development: cada funcionalidad empezó como un change de [OpenSpec](https://github.com/Fission-AI/OpenSpec) (propuesta, diseño, specs y tareas) antes de escribir código. Las specs vigentes están en [`openspec/specs`](openspec/specs) y la historia de cada cambio en [`openspec/changes/archive`](openspec/changes/archive).

@@ -1,3 +1,6 @@
+<!-- Title: `type(scope): description`, no emoji. It becomes the squash commit
+     release-please reads to pick the next version. -->
+
 ## What changes
 
 <!-- One or two sentences. What is different after this. -->
