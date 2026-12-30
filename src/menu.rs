@@ -167,10 +167,17 @@ pub fn install() -> Menu {
     ]);
     let menu = Menu::new();
     // Building fails only on a bad mnemonic or an item already in another menu: neither happens here.
-    for sub in [app, file, edit, view, window, help].into_iter().flatten() {
-        let _ = menu.append(&sub);
+    for sub in [&app, &file, &edit, &view, &window, &help].into_iter().flatten() {
+        let _ = menu.append(sub);
     }
     menu.init_for_nsapp();
+    // Registered menus get macOS's extras: the window list, and the Help search field.
+    if let Ok(w) = &window {
+        w.set_as_windows_menu_for_nsapp();
+    }
+    if let Ok(h) = &help {
+        h.set_as_help_menu_for_nsapp();
+    }
     menu
 }
 
