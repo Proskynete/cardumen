@@ -52,6 +52,10 @@ La primera instalación también crea `~/.config/cardumen/config.toml` con todas
 
 Para desarrollo: `cargo run --release`.
 
+### Versiones
+
+Los releases se cortan con [release-please](https://github.com/googleapis/release-please): en cada merge a `main` mantiene abierto un PR "chore(main): release X.Y.Z" con la versión en `Cargo.toml` y el [CHANGELOG](CHANGELOG.md), armados a partir de los títulos de los PRs (`feat` sube el minor, `fix` el patch). Al mergear ese PR nace el tag `vX.Y.Z` y el [release](https://github.com/Proskynete/cardumen/releases). Por eso el título de un PR va sin emoji y en formato convencional, `feat(menu): …`; los commits de la rama pueden llevarlo.
+
 ## Atajos
 
 Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
