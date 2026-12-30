@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/Proskynete/cardumen/compare/v0.1.1...v0.1.2) (2026-12-30)
+
+
+### 📚 Documentación
+
+* bring the README up to date with the menu bar and release-please ([#52](https://github.com/Proskynete/cardumen/issues/52)) ([50a1d60](https://github.com/Proskynete/cardumen/commit/50a1d6052a89b0ce2832ae65377eedabfe4c7476))
+
 ## [0.1.1](https://github.com/Proskynete/cardumen/compare/v0.1.0...v0.1.1) (2026-12-30)
 
 
