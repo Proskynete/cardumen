@@ -43,6 +43,8 @@ pub enum UserEvent {
     NotifyReply(crate::notify::Incoming),
     /// Type this text into the pane (after the Esc that rejected a request).
     RemoteType(crate::layout::PaneId, String),
+    /// A menu bar item was clicked (its `menu::Action` id).
+    Menu(String),
 }
 
 #[derive(Clone)]

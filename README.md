@@ -54,6 +54,8 @@ Para desarrollo: `cargo run --release`.
 
 ## Atajos
 
+Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
+
 | Teclas | Acción |
 |--------|--------|
 | Cmd+T / Cmd+W | nueva pestaña / cerrar panel |

@@ -396,6 +396,8 @@ struct App {
     state: Option<State>,
     /// Launch time while `CARDUMEN_STARTUP_LOG` asks for the first-frame time; cleared once printed.
     startup_log: Option<Instant>,
+    /// The menu bar, kept for the app's lifetime.
+    menu: Option<muda::Menu>,
 }
 
 impl State {
@@ -3284,7 +3286,17 @@ impl State {
             FontBigger => self.set_font_size(self.font_points + 1.0),
             FontSmaller => self.set_font_size(self.font_points - 1.0),
             FontReset => self.set_font_size(self.config.font.size),
-            Settings | HelpShortcuts | HelpRepo | HelpIssue | Quit => {}
+            Settings => {
+                let Some(p) = config::path() else { return };
+                // shortcut: a missing config opens the folder; bundle.sh --install creates the file.
+                let mut open = std::process::Command::new("open");
+                if p.exists() { open.arg("-t").arg(&p) } else { open.arg(p.parent().unwrap_or(&p)) };
+                let _ = open.spawn();
+            }
+            HelpShortcuts => links::open(concat!(env!("CARGO_PKG_REPOSITORY"), "#atajos")),
+            HelpRepo => links::open(env!("CARGO_PKG_REPOSITORY")),
+            HelpIssue => links::open(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new")),
+            Quit => {}
         }
     }
 
@@ -3411,6 +3423,7 @@ impl ApplicationHandler<UserEvent> for App {
                 config::MetaOption::Right => OptionAsAlt::OnlyRight,
             });
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        self.menu = Some(menu::install());
         // Without IME, macOS dead keys (´ + e) never compose into é.
         window.set_ime_allowed(true);
         // Shells first: their dotfiles take longer than loading fonts and the GPU, so
@@ -3625,6 +3638,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::NotifyReply(reply) => {
                 st.remote_reply(reply);
+                return;
+            }
+            UserEvent::Menu(id) => {
+                if let Some(a) = Action::from_id(&id) {
+                    st.act(a, event_loop);
+                }
                 return;
             }
             UserEvent::RemoteType(pane, text) => {
@@ -4513,12 +4532,13 @@ fn main() {
     let config = config::load();
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("event loop");
     let proxy = event_loop.create_proxy();
+    menu::forward(proxy.clone());
     let socket = status::socket_path();
     if let Err(e) = status::listen(socket.clone(), proxy.clone()) {
         eprintln!("cardumen: status socket unavailable ({e}); the sidebar will not show Claude Code states");
     }
     let startup_log = std::env::var_os("CARDUMEN_STARTUP_LOG").map(|_| started);
-    let mut app = App { socket: socket.clone(), config, proxy, state: None, startup_log };
+    let mut app = App { socket: socket.clone(), config, proxy, state: None, startup_log, menu: None };
     event_loop.run_app(&mut app).expect("run");
     let _ = std::fs::remove_file(socket);
 }
