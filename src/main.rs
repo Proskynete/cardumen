@@ -9,6 +9,7 @@ mod input;
 mod layout;
 mod links;
 mod markdown;
+mod menu;
 mod notify;
 mod prs;
 mod renderer;
