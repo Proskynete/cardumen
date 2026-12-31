@@ -70,6 +70,10 @@ A 320-point **Resumen** panel on the right SHALL show the focused pane's context
 - **WHEN** the user presses Cmd+I
 - **THEN** the panel hides and the panes take its space
 
+#### Scenario: The pane changes directory
+- **WHEN** the focused pane moves from a git repository to a directory outside git
+- **THEN** the panel shows "Fuera de un repo git", and going back to the repository shows its context again
+
 ### Requirement: Stay light
 Context SHALL be computed off the UI thread. `git` runs SHALL be limited to one per repository every 5 seconds, plus one right after a Claude turn ends; panes in the same repository SHALL share results.
 
