@@ -613,7 +613,8 @@ pub enum Request {
 }
 
 pub enum Update {
-    Context(PaneId, Box<Context>),
+    /// `None`: the pane left git, so its last context no longer applies.
+    Context(PaneId, Option<Box<Context>>),
     Transcript(PaneId, Transcript),
 }
 
@@ -641,6 +642,8 @@ pub fn spawn(send: impl Fn(Update) -> bool + Send + 'static, cwd_of: fn(u32) -> 
 fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) -> Option<PathBuf>) {
     let mut panes: Vec<(PaneId, u32)> = vec![];
     let mut repos: HashMap<PathBuf, RepoState> = HashMap::new();
+    // Repo each pane was last seen in.
+    let mut last_repo: HashMap<PaneId, PathBuf> = HashMap::new();
     let mut urgent: Vec<PaneId> = vec![];
     let mut visible: Vec<PaneId> = vec![];
     let mut sums: HashMap<PathBuf, OutputSum> = HashMap::new();
@@ -659,12 +662,27 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return,
         }
-        // Group on-screen (or just-finished) panes by repository; panes outside
-        // git get nothing. Hidden panes keep their last context until shown.
+        // Group on-screen (or just-finished) panes by repository; a pane that left
+        // git is told so once. Hidden panes keep their last context until shown.
         let mut by_repo: HashMap<PathBuf, Vec<PaneId>> = HashMap::new();
         for &(id, pid) in panes.iter().filter(|(id, _)| visible.contains(id) || urgent.contains(id)) {
-            if let Some(root) = cwd_of(pid).as_deref().and_then(repo_root) {
-                by_repo.entry(root).or_default().push(id);
+            let Some(cwd) = cwd_of(pid) else { continue };
+            let root = repo_root(&cwd);
+            let prev = match &root {
+                Some(r) => last_repo.insert(id, r.clone()),
+                None => last_repo.remove(&id),
+            };
+            // Moved: the old repo's context must be sent again if the pane comes back.
+            if prev != root && let Some(st) = prev.as_ref().and_then(|p| repos.get_mut(p)) {
+                st.sent.retain(|p| *p != id);
+            }
+            match root {
+                Some(root) => by_repo.entry(root).or_default().push(id),
+                None => {
+                    if prev.is_some() && !send(Update::Context(id, None)) {
+                        return;
+                    }
+                }
             }
         }
         // Repos of hidden panes keep their state, so showing them again does not
@@ -675,7 +693,7 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
             if let Some(ctx) = &st.ctx {
                 let new: Vec<PaneId> = ids.iter().copied().filter(|id| !st.sent.contains(id)).collect();
                 for id in new {
-                    if !send(Update::Context(id, Box::new(ctx.clone()))) {
+                    if !send(Update::Context(id, Some(Box::new(ctx.clone())))) {
                         return;
                     }
                     st.sent.push(id);
@@ -712,7 +730,7 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
                 st.ctx = Some(ctx.clone());
                 st.sent.clear();
                 for id in &ids {
-                    if !send(Update::Context(*id, Box::new(ctx.clone()))) {
+                    if !send(Update::Context(*id, Some(Box::new(ctx.clone())))) {
                         return;
                     }
                     st.sent.push(*id);
@@ -793,6 +811,38 @@ mod tests {
         assert_eq!(out.recv_timeout(Duration::from_millis(1500)).ok().map(|_| ()), None);
         tx.send(Request::Visible(vec![2])).unwrap();
         assert_eq!(next(), Some(2));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn context_follows_the_pane_between_directories() {
+        static CWD: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+        fn cwd(_: u32) -> Option<PathBuf> {
+            CWD.lock().unwrap().clone()
+        }
+        let root = std::env::temp_dir().join(format!("cardumen-moves-{}", std::process::id()));
+        let (a, b, outside) = (root.join("a"), root.join("b"), root.join("outside"));
+        for dir in [&a, &b, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for repo in [&a, &b] {
+            assert!(Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap().success());
+        }
+        let (out_tx, out) = channel();
+        let tx = spawn(move |u| out_tx.send(u).is_ok(), cwd);
+        *CWD.lock().unwrap() = Some(a.clone());
+        tx.send(Request::Panes(vec![(1, 0)])).unwrap();
+        tx.send(Request::Visible(vec![1])).unwrap();
+        // Repo of the next update; `None` when the pane is told it left git.
+        let next = || match out.recv_timeout(Duration::from_secs(5)) {
+            Ok(Update::Context(1, ctx)) => ctx.map(|c| c.repo),
+            _ => panic!("no context update"),
+        };
+        assert_eq!(next(), Some(a.clone()));
+        for (dir, repo) in [(&outside, None), (&a, Some(&a)), (&b, Some(&b)), (&a, Some(&a))] {
+            *CWD.lock().unwrap() = Some(dir.clone());
+            assert_eq!(next(), repo.cloned());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -3669,7 +3669,7 @@ impl ApplicationHandler<UserEvent> for App {
                 match update {
                     context::Update::Context(id, ctx) => {
                         if let Some(p) = st.panes.get_mut(&id) {
-                            p.ctx = Some(ctx);
+                            p.ctx = ctx;
                         }
                     }
                     context::Update::Transcript(id, t) => {
