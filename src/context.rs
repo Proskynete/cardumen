@@ -421,13 +421,19 @@ impl OutputSum {
     }
 }
 
-/// The context window to measure against: the configured one, else 200k, else 1M once past 200k.
-pub fn context_window(used: u64, configured: Option<u64>) -> u64 {
-    match configured {
-        Some(w) if w > 0 => w,
-        _ if used > 200_000 => 1_000_000,
-        _ => 200_000,
+/// Claude Code compacts models with a bigger window near this size by default (at ~367k):
+/// https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds
+const AUTO_COMPACT: u64 = 400_000;
+
+/// What the context in use is measured against: the configured size, else the window the
+/// hooks reported (200k, or 1M once past that, when they did not), up to `AUTO_COMPACT`
+/// while the session has not gone past it.
+pub fn context_window(used: u64, configured: Option<u64>, reported: Option<u64>) -> u64 {
+    if let Some(w) = configured.filter(|w| *w > 0) {
+        return w;
     }
+    let size = reported.filter(|w| *w > 0).unwrap_or(if used > 200_000 { 1_000_000 } else { 200_000 });
+    if used <= AUTO_COMPACT { size.min(AUTO_COMPACT) } else { size }
 }
 
 /// "950", "112k", "1M", "1.2M".
@@ -970,13 +976,25 @@ mod tests {
         assert_eq!(sum.update(&path), Some(5));
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(context_window(150_000, None), 200_000);
-        assert_eq!(context_window(350_000, None), 1_000_000);
-        assert_eq!(context_window(10, Some(1_000_000)), 1_000_000);
         assert_eq!(tokens_short(950), "950");
         assert_eq!(tokens_short(112_400), "112k");
         assert_eq!(tokens_short(1_000_000), "1M");
         assert_eq!(tokens_short(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn context_window_is_where_claude_compacts() {
+        let (k200, m1) = (Some(200_000), Some(1_000_000));
+        assert_eq!(context_window(100_000, None, k200), 200_000);
+        assert_eq!(context_window(180_000, None, m1), 400_000);
+        assert_eq!(context_window(367_000, None, m1), 400_000);
+        assert_eq!(context_window(520_000, None, m1), 1_000_000);
+        // The config wins over both.
+        assert_eq!(context_window(350_000, m1, k200), 1_000_000);
+        // Hooks of an older Claude Code report no size.
+        assert_eq!(context_window(150_000, None, None), 200_000);
+        assert_eq!(context_window(350_000, None, None), 400_000);
+        assert_eq!(context_window(520_000, None, Some(0)), 1_000_000);
     }
 
 }

@@ -21,8 +21,9 @@
 # "none", "left" or "right". The other Option key keeps typing @, [, ~ and friends.
 # meta_option = "none"
 
-# Context window each Claude Code session is measured against (panel and sidebar).
-# Unset: 200k, or 1M once a session goes past 200k. Set it if you always use 1M.
+# Tokens each Claude Code session's context is measured against (panel and sidebar).
+# Unset: the model's window, or 400k for bigger ones, where Claude Code compacts by default.
+# Set it only if you changed Claude Code's auto-compact window (/autocompact).
 # context_window = 1000000
 
 [font]
