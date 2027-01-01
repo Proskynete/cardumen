@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/Proskynete/cardumen/compare/v0.4.0...v0.5.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **panel:** keep the context and the limits fixed at the bottom ([#71](https://github.com/Proskynete/cardumen/issues/71)) ([ba0802e](https://github.com/Proskynete/cardumen/commit/ba0802ec0b2853d7db83a0904dee3aa0992e3b00))
+
+
+### 🚀 CI/CD
+
+* **dependabot:** write PR titles release-please can read ([#69](https://github.com/Proskynete/cardumen/issues/69)) ([d58793b](https://github.com/Proskynete/cardumen/commit/d58793b0b336ef66790f15f4c0f94f791ef9929d))
+
 ## [0.4.0](https://github.com/Proskynete/cardumen/compare/v0.3.0...v0.4.0) (2027-01-01)
 
 
