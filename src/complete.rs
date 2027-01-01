@@ -1,5 +1,5 @@
 //! Folder completion for `cd`: the request read from the cursor row, the ranked
-//! candidates, and the bytes that fill one in. Pure; the popup itself lives in main.
+//! candidates, and the bytes that fill one in. The popup itself lives in main.
 
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
@@ -13,13 +13,12 @@ use crate::{fuzzy, input};
 /// Commands whose argument is a directory.
 const COMMANDS: [&str; 3] = ["cd", "z", "pushd"];
 
-/// A `cd` being typed: the directory part of the partial path (up to and including
-/// its last `/`), the name typed after it, and the column where that name starts.
+/// A `cd` being typed, as it reads on screen: the directory part of the partial path
+/// (up to and including its last `/`) and the name typed after it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Request {
     pub dir: String,
     pub prefix: String,
-    pub start_col: usize,
 }
 
 /// The request in a cursor row (text from column 0 to the cursor), if the row ends in
@@ -49,11 +48,22 @@ pub fn parse_line(row: &str) -> Option<Request> {
     }
     let partial = word(partial_start, chars.len());
     let split = partial.rfind('/').map_or(0, |i| i + 1);
-    Some(Request { dir: partial[..split].to_string(), prefix: partial[split..].to_string(), start_col: partial_start + partial[..split].chars().count() })
+    Some(Request { dir: partial[..split].to_string(), prefix: partial[split..].to_string() })
+}
+
+/// A typed word without the shell's backslashes: `My\ Folder` is `My Folder`.
+fn unescape(word: &str) -> String {
+    let mut chars = word.chars();
+    std::iter::from_fn(|| match chars.next()? {
+        '\\' => chars.next(),
+        c => Some(c),
+    })
+    .collect()
 }
 
 /// The folder a typed directory part names: `~` is `home`, a relative part is inside `cwd`.
 pub fn resolve(dir: &str, cwd: &Path, home: &Path) -> PathBuf {
+    let dir = unescape(dir);
     match dir.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => cwd.join(dir),
@@ -113,9 +123,22 @@ pub fn next_sel(sel: Option<usize>, n: usize, key: PopupKey) -> SelStep {
 /// Rows the popup shows at most (same as the quick switcher).
 pub const ROWS: usize = 8;
 
+/// Names of the folders in `dir`, links to folders included. A name with a control
+/// character is left out: typed into the shell, it would act as a key.
+pub fn folders(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| !name.contains(char::is_control))
+        .collect()
+}
+
 /// Directory names matching `prefix`, best first, at most `ROWS`. Hidden names only
 /// when the prefix itself starts with `.`. An empty prefix keeps name order.
 pub fn candidates(prefix: &str, entries: impl IntoIterator<Item = String>) -> Vec<String> {
+    let prefix = &unescape(prefix);
     let hidden = prefix.starts_with('.');
     let mut ranked: Vec<(i32, String)> = entries
         .into_iter()
@@ -165,6 +188,28 @@ mod tests {
     }
 
     #[test]
+    fn escaped_names_match_and_resolve() {
+        assert_eq!(candidates("My\\ Fo", names(&["Music", "My Folder"])), names(&["My Folder"]));
+        assert_eq!(resolve("My\\ Folder/", Path::new("/w"), Path::new("/h")), PathBuf::from("/w/My Folder/"));
+    }
+
+    #[test]
+    fn folders_follow_links_and_skip_control_characters() {
+        let root = std::env::temp_dir().join(format!("cardumen-test-folders-{}", std::process::id()));
+        for dir in ["real", "bad\rname"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), root.join("broken")).unwrap();
+        let mut got = folders(&root);
+        got.sort();
+        assert_eq!(got, names(&["link", "real"]));
+        assert_eq!(folders(&root.join("gone")), names(&[]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn type_bytes_backspaces_prefix_chars_and_escapes() {
         assert_eq!(type_bytes("dsk", "Desktop"), b"\x7f\x7f\x7fDesktop/".to_vec());
         assert_eq!(type_bytes("My\\ Fo", "My Folder"), b"\x7f\x7f\x7f\x7f\x7f\x7fMy\\ Folder/".to_vec());
@@ -175,10 +220,10 @@ mod tests {
     #[test]
     fn parse_cd_with_prompt() {
         let r = parse_line("~ ❯ cd Des").unwrap();
-        assert_eq!(r, Request { dir: "".into(), prefix: "Des".into(), start_col: 7 });
-        assert_eq!(parse_line("~ ❯ cd ").unwrap(), Request { dir: "".into(), prefix: "".into(), start_col: 7 });
-        assert_eq!(parse_line("cd src/re").unwrap(), Request { dir: "src/".into(), prefix: "re".into(), start_col: 7 });
-        assert_eq!(parse_line("❯ z ~/pro").unwrap(), Request { dir: "~/".into(), prefix: "pro".into(), start_col: 6 });
+        assert_eq!(r, Request { dir: "".into(), prefix: "Des".into() });
+        assert_eq!(parse_line("~ ❯ cd ").unwrap(), Request { dir: "".into(), prefix: "".into() });
+        assert_eq!(parse_line("cd src/re").unwrap(), Request { dir: "src/".into(), prefix: "re".into() });
+        assert_eq!(parse_line("❯ z ~/pro").unwrap(), Request { dir: "~/".into(), prefix: "pro".into() });
         assert_eq!(parse_line("pushd /usr/lo").unwrap().dir, "/usr/");
     }
 
@@ -196,7 +241,6 @@ mod tests {
     fn parse_keeps_escaped_spaces() {
         let r = parse_line("cd My\\ Fo").unwrap();
         assert_eq!(r.prefix, "My\\ Fo");
-        assert_eq!(r.start_col, 3);
     }
 
     #[test]

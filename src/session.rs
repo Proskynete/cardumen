@@ -401,7 +401,7 @@ mod tests {
     fn cd_popup_trigger_reads_a_real_prompt() {
         let dir = std::env::temp_dir().join(format!("cardumen-test-cd-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("Desktop")).unwrap();
+        std::fs::create_dir_all(dir.join("Desktop/My Folder")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
         std::fs::write(dir.join("file.txt"), "").unwrap();
         let (tx, rx) = mpsc::channel();
@@ -414,8 +414,16 @@ mod tests {
         assert_eq!(request.prefix, "Des");
         assert!(in_foreground(s.pid()));
         let cwd = s.cwd().unwrap();
-        let entries = std::fs::read_dir(crate::complete::resolve(&request.dir, &cwd, &dir)).unwrap().flatten().filter(|e| e.metadata().is_ok_and(|m| m.is_dir())).filter_map(|e| e.file_name().into_string().ok());
-        assert_eq!(crate::complete::candidates(&request.prefix, entries), vec!["Desktop".to_string()]);
+        let list = |r: &crate::complete::Request| crate::complete::candidates(&r.prefix, crate::complete::folders(&crate::complete::resolve(&r.dir, &cwd, &dir)));
+        assert_eq!(list(&request), ["Desktop"]);
+        // Fill it in, then the folder inside it, and run the command.
+        s.write(crate::complete::type_bytes(&request.prefix, "Desktop"));
+        wait("first folder", 5, || screen(&s).contains("cd Desktop/"));
+        let request = crate::complete::cursor_row(&s.term.lock()).and_then(|row| crate::complete::parse_line(&row)).expect("request for the subfolder");
+        assert_eq!(list(&request), ["My Folder"]);
+        s.write(crate::complete::type_bytes(&request.prefix, "My Folder"));
+        s.write(b"\r".to_vec());
+        wait("cd done", 5, || s.cwd().is_some_and(|c| c.ends_with("Desktop/My Folder")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2862,32 +2862,33 @@ impl State {
 
     /// Recompute the cd popup from the focused pane's cursor row; called on every redraw.
     fn refresh_popup(&mut self) {
+        let old = self.popup.take();
+        // Something else is on top or has the keyboard.
+        if self.overlay() || self.usage_open || self.switcher.is_some() || self.search.is_some() || self.renaming.is_some() || self.pending_paste.is_some() {
+            return;
+        }
         let pane = self.focused();
-        let (pid, cwd) = (pane.session.pid(), pane.session.cwd());
-        let (request, line) = {
+        let (request, cursor) = {
             let term = pane.session.term.lock();
             let row = pane.claude.is_none().then(|| complete::cursor_row(&term)).flatten();
-            (row.and_then(|row| complete::parse_line(&row)), term.grid().cursor.point.line.0.max(0) as usize)
+            (row.and_then(|row| complete::parse_line(&row)), term.grid().cursor.point)
         };
         if request.as_ref().map(|r| &r.prefix) != self.popup_dismissed.as_ref() {
             self.popup_dismissed = None;
         }
-        let old = self.popup.take();
-        self.popup = request.filter(|_| self.popup_dismissed.is_none()).filter(|_| session::in_foreground(pid)).and_then(|request| {
-            let home = PathBuf::from(std::env::var_os("HOME")?);
-            let dir = complete::resolve(&request.dir, &cwd?, &home);
-            let entries = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.metadata().is_ok_and(|m| m.is_dir())).filter_map(|e| e.file_name().into_string().ok());
-            let items = complete::candidates(&request.prefix, entries);
-            if items.is_empty() {
-                return None;
-            }
-            let anchor = (request.start_col, line);
-            let (sel, rows) = match old {
-                Some(old) if old.request == request => (old.sel, old.rows),
-                _ => (None, vec![]),
-            };
-            Some(Popup { request, items, sel, rows, anchor })
-        });
+        let Some(request) = request.filter(|_| self.popup_dismissed.is_none()) else { return };
+        let session = &self.focused().session;
+        if !session::in_foreground(session.pid()) {
+            return;
+        }
+        let (Some(cwd), Some(home)) = (session.cwd(), std::env::var_os("HOME")) else { return };
+        let items = complete::candidates(&request.prefix, complete::folders(&complete::resolve(&request.dir, &cwd, Path::new(&home))));
+        if items.is_empty() {
+            return;
+        }
+        let anchor = (cursor.column.0.saturating_sub(request.prefix.chars().count()), cursor.line.0.max(0) as usize);
+        let (sel, rows) = old.filter(|o| o.request == request && o.items == items).map_or((None, vec![]), |o| (o.sel, o.rows));
+        self.popup = Some(Popup { request, items, sel, rows, anchor });
     }
 
     /// Type row `i` of the popup into the shell and close it.
@@ -2902,9 +2903,11 @@ impl State {
     /// Popup keys: true when the popup took the key. `Other` keys fall through to the
     /// shell and drop the selection, so typing keeps filtering.
     fn popup_key(&mut self, key: &Key) -> bool {
+        // The line may have changed since the last redraw.
+        self.refresh_popup();
         let Some(popup) = self.popup.as_mut() else { return false };
         let key = match key {
-            _ if self.mods.super_key() => complete::PopupKey::Other,
+            _ if !self.mods.is_empty() => complete::PopupKey::Other,
             Key::Named(NamedKey::Tab) => complete::PopupKey::Tab,
             Key::Named(NamedKey::ArrowUp) => complete::PopupKey::Up,
             Key::Named(NamedKey::ArrowDown) => complete::PopupKey::Down,
@@ -2940,9 +2943,6 @@ impl State {
     /// The folder list under the cursor, drawn over the focused pane.
     fn popup_chrome(&mut self) -> Vec<Chrome> {
         let mut out = vec![];
-        if self.overlay() || self.usage_open || self.switcher.is_some() {
-            return out;
-        }
         let Some(popup) = self.popup.as_ref() else { return out };
         let s = self.scale();
         let prect = self.focused().rect;
@@ -4744,6 +4744,7 @@ impl ApplicationHandler<UserEvent> for App {
             // An animation must not spin the loop while nothing can be shown.
             WindowEvent::RedrawRequested if st.occluded => {}
             WindowEvent::RedrawRequested => {
+                st.refresh_popup();
                 if st.usage_open {
                     st.ui_hits.clear();
                     let mut chrome = vec![];
@@ -4751,7 +4752,6 @@ impl ApplicationHandler<UserEvent> for App {
                     st.renderer.render(&[], &chrome, &[], &mut st.fonts, GUTTER, None);
                     return;
                 }
-                st.refresh_popup();
                 let chrome = st.chrome();
                 let mut overlay = st.switcher_chrome();
                 overlay.extend(st.popup_chrome());
