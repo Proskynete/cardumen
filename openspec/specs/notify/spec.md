@@ -1,7 +1,7 @@
 # notify Specification
 
 ## Purpose
-Tell the user on their phone, through a Telegram bot they configure, that a Claude Code session is waiting for them, so sessions do not sit idle while they are away from the Mac.
+Tell the user on their phone, through a Telegram bot they configure, that a Claude Code session is waiting for them, so sessions do not sit idle while they are away from the Mac, and that a plan limit is near.
 ## Requirements
 ### Requirement: Configuration
 Pushes SHALL be off unless both `telegram_token` (a bot token, `<digits>:<letters, digits, _ or ->`) and `telegram_chat` (a numeric chat id, optionally negative) are set in `[notify]` of `~/.config/cardumen/config.toml`. A value that does not match its format SHALL turn pushes off. `after` SHALL set the seconds a session must keep waiting before a push (default 60, minimum 0). `done` SHALL also enable a push when a turn ends (default false).
@@ -46,6 +46,21 @@ The delay SHALL run even while macOS would put a background Cardumen to sleep: t
 #### Scenario: Window left open
 - **WHEN** the Cardumen window is focused but nothing was typed, clicked or moved for the whole delay
 - **THEN** the push is sent as if the window were in the background
+
+### Requirement: Push when a limit is near
+When a report takes a window of an agent's plan to 80% or more and the user is away (the Cardumen window is not focused, or no key, mouse or trackpad input reached macOS for `after` seconds), the system SHALL send one push with the title "Cardumen · <agent>" and the line "Límite <window>: <percentage> · hasta <reset>". A window SHALL be pushed at most once until it resets, also across a relaunch. This push SHALL have no buttons and SHALL NOT start reading replies. A reply to it SHALL type and approve nothing, and the chat SHALL show "Ese aviso no es de una sesión".
+
+#### Scenario: Away at 80%
+- **WHEN** the bot is configured, Cardumen is in the background and a session reports the 5-hour window at 80%, resetting today at 17:50
+- **THEN** the phone gets "Cardumen · Claude" / "Límite 5 h: 80% · hasta 17:50", and nothing more when it reaches 90%
+
+#### Scenario: At the Mac when it happens
+- **WHEN** the window is focused and the user is typing when it reaches 80%
+- **THEN** no push is sent; the sidebar shows it
+
+#### Scenario: Ok to the alert
+- **WHEN** a session waits for a permission and the user replies "ok" to a limit push
+- **THEN** the request is not approved
 
 ### Requirement: Reply from Telegram
 For 30 minutes after each push, the system SHALL read the bot's updates (Telegram `getUpdates`, long polling) and act on those that come from the configured chat and were sent after the polling started. Updates from any other chat SHALL be ignored. Outside that window no request SHALL be made.

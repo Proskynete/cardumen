@@ -94,7 +94,9 @@ pub fn parse(line: &str) -> Option<Limits> {
 impl Limits {
     /// Take a report in. An idle session repeats old values, and usage only goes up inside a
     /// window: a later window replaces this one, the same one keeps the highest value.
-    pub fn merge(&mut self, new: Limits) {
+    /// Returns the windows that got near their limit with this report: each one only once.
+    pub fn merge(&mut self, new: Limits) -> Vec<(Agent, Window)> {
+        let before = self.clone();
         for (agent, n) in new.0 {
             match self.0.iter_mut().find(|(a, w)| *a == agent && w.hours == n.hours) {
                 None => self.0.push((agent, n)),
@@ -104,6 +106,9 @@ impl Limits {
             }
         }
         self.0.sort_by_key(|(_, w)| w.hours);
+        let same = |a: &(Agent, Window), b: &(Agent, Window)| a.0 == b.0 && a.1.hours == b.1.hours && a.1.resets_at == b.1.resets_at;
+        let was_near = |x| before.0.iter().any(|b| same(b, x) && b.1.near());
+        self.0.iter().filter(|x| x.1.near() && !was_near(x)).copied().collect()
     }
 
     /// An agent's windows at `now`. One past its reset is gone.
@@ -171,6 +176,20 @@ mod tests {
         assert_eq!(l, limits(&[(5, 64, 1_000), (168, 40, 90_000)]));
         l.merge(limits(&[(5, 2, 19_000)]));
         assert_eq!(l, limits(&[(5, 2, 19_000), (168, 40, 90_000)]));
+    }
+
+    #[test]
+    fn a_window_gets_near_once() {
+        let mut l = Limits::default();
+        let mut crossed = |w: &[(u32, u8, i64)]| l.merge(limits(w)).iter().map(|(_, w)| (w.hours, w.used)).collect::<Vec<_>>();
+        assert_eq!(crossed(&[(5, 79, 1_000), (168, 85, 90_000)]), [(168, 85)]);
+        assert_eq!(crossed(&[(5, 80, 1_010), (168, 86, 90_000)]), [(5, 80)]);
+        // Higher, or an old value from an idle session: already told.
+        assert_eq!(crossed(&[(5, 95, 990)]), []);
+        assert_eq!(crossed(&[(5, 35, 1_000)]), []);
+        // The next window starts over.
+        assert_eq!(crossed(&[(5, 10, 19_000)]), []);
+        assert_eq!(crossed(&[(5, 81, 19_000)]), [(5, 81)]);
     }
 
     #[test]

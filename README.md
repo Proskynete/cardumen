@@ -13,7 +13,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 ## Qué hace
 
 - **Terminal rápida**: render por GPU (Metal vía wgpu), emulación VT completa (`alacritty_terminal`), Nerd Fonts, tu `zsh` tal cual (`.zshrc`, prompt y plugins). Copiar al seleccionar.
-- **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran (también desde el título del panel) y se cierran con `×`; paneles divididos que se anidan.
+- **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran (también desde el título del panel) y se cierran con `×`; paneles divididos que se anidan y cambian de tamaño arrastrando el espacio entre ellos. Al reabrir, la ventana vuelve al mismo lugar.
 - **Barra de menús nativa**: Archivo, Edición, Ver, Ventana y Ayuda con cada acción y su atajo al lado, búsqueda de Ayuda incluida; *Acerca de Cardumen* muestra la versión y *Ajustes…* abre tu `config.toml`.
 - **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera*, está *lista sin leer* (terminó y no la has visto) o *lista*, desde hace cuánto y cuánto contexto lleva usado. El ícono del Dock muestra cuántas te esperan o están sin leer, y rebota si una te espera mientras estás en otra app.
 - **Límites de tu plan a la vista**: el panel *Resumen* muestra cuánto llevas usado de la ventana de 5 horas y de la de 7 días. Desde el 80% dice a qué hora se reinicia y avisa también al pie del sidebar. Es lo que informa Claude Code: sin consultas a la red ni credenciales.
@@ -22,7 +22,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 - **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
 - **Diff completo con comentarios para Claude** (Cmd+G): eliges líneas, las comentas y Cardumen le manda todos los comentarios a la sesión de Claude como un solo prompt.
 - **Visor de archivos**: Cmd+clic en cualquier ruta, también `src/main.rs:120`, abre el archivo en esa línea, con números de línea y resaltado básico.
-- **Avisos al teléfono por Telegram**: si una sesión te espera y no estás en el Mac, te llega un mensaje con la pestaña y lo que Claude quiere hacer. Lo apruebas, lo rechazas o le contestas desde el mismo chat.
+- **Avisos al teléfono por Telegram**: si una sesión te espera y no estás en el Mac, te llega un mensaje con la pestaña y lo que Claude quiere hacer. Lo apruebas, lo rechazas o le contestas desde el mismo chat. También te avisa cuando un límite del plan llega al 80%.
 - **Uso de Claude Code**: tokens, tareas, tiempo de agente, tokens por día, cuándo trabajas y desglose por modelo y proyecto, leído de los transcripts locales.
 
   ![Panel de uso de Claude Code](docs/uso.png)

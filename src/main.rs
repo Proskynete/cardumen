@@ -2135,6 +2135,11 @@ impl State {
     /// A button or a text from the Telegram chat, for the pane of the push it answers.
     fn remote_reply(&mut self, r: notify::Incoming) {
         let cfg = self.config.notify.clone();
+        // Falling back to the last push would let an "ok" to an alert approve a request.
+        if r.to.is_some_and(notify::is_alert) {
+            notify::confirm(&cfg, r.to, None, "Ese aviso no es de una sesión");
+            return;
+        }
         let is_button = r.callback.is_some();
         // A button belongs to its message; a text to the push it replies to, else the last one.
         let message = r.to.filter(|m| self.pushes.contains_key(m)).or(if is_button { None } else { self.last_push });
@@ -2199,6 +2204,11 @@ impl State {
             }
         }
         self.window.request_redraw();
+    }
+
+    /// Nobody is looking at Cardumen: focused but untouched for the whole delay counts too.
+    fn away(&self) -> bool {
+        !self.window_focused || notify::idle_secs() >= self.config.notify.after as f64
     }
 
     /// Send the push for pane `id`'s current waiting/done state (once per state).
@@ -4156,8 +4166,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if !notify::enabled(&st.config.notify) {
                     return;
                 }
-                // Focused but untouched for the whole delay counts as away.
-                if st.window_focused && notify::idle_secs() < st.config.notify.after as f64 {
+                if !st.away() {
                     notify::log(&format!("panel {id:?}: Cardumen tiene el foco y estás ahí, sin aviso"));
                     return;
                 }
@@ -4243,7 +4252,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Limits(new) => {
                 let before = st.limits.clone();
-                st.limits.merge(new);
+                let near = st.limits.merge(new);
+                if !near.is_empty() && st.away() {
+                    for (agent, w) in near {
+                        notify::alert(&st.config.notify, notify::limit_message(agent.name(), &w.name(), &w.status(epoch_now())));
+                    }
+                }
                 if st.limits != before {
                     st.window.request_redraw();
                 }
