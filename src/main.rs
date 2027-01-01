@@ -4114,6 +4114,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(focused) => {
                 st.window_focused = focused;
+                if focused {
+                    let _ = st.ctx_tx.send(context::Request::Focused);
+                }
                 let session = &st.focused().session;
                 if session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
                     session.write(if focused { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });

@@ -22,7 +22,11 @@ The system SHALL show the current branch (detached HEAD as the short commit) and
 - **THEN** the panel shows "3 archivos · +120 −8" with the files, and "2 commits sin push"
 
 ### Requirement: Pull or merge request
-The system SHALL find the PR/MR for the current branch with `gh` when the remote host contains `github`, and `glab` when it contains `gitlab`, showing number, title and state: draft, abierto, aprobado, cambios pedidos, mergeado or cerrado. The branch's PR/MR SHALL also show its CI state, read from the same `gh`/`glab` call: "✓ CI" when all checks passed, "✗ CI" when any failed, "● CI" while any is running, and nothing when it has no checks. When the CLI is missing or fails, the PR section SHALL say so and the rest SHALL keep working. PR/MR lookups SHALL run at most every 2 minutes per branch.
+The system SHALL find the PR/MR for the current branch with `gh` when the remote host contains `github`, and `glab` when it contains `gitlab`, showing number, title and state: draft, abierto, aprobado, cambios pedidos, mergeado or cerrado. The branch's PR/MR SHALL also show its CI state, read from the same `gh`/`glab` call: "✓ CI" when all checks passed, "✗ CI" when any failed, "● CI" while any is running, and nothing when it has no checks. When the CLI is missing or fails, the PR section SHALL say so and the rest SHALL keep working. PR/MR lookups SHALL run at most every 2 minutes per branch, plus one right after a Claude turn ends and one when the window gets the focus back, for the panes on screen, if the last one is more than 5 seconds old.
+
+#### Scenario: Merged in the browser
+- **WHEN** the user merges the PR in the browser and comes back to Cardumen
+- **THEN** the panel stops showing it as open as soon as `gh` answers, without waiting for the next 2 minutes
 
 #### Scenario: GitLab at work
 - **WHEN** the remote is `git@gitlab.company.com:team/app.git` and `glab` reports MR !17 opened
