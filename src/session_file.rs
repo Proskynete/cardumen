@@ -4,8 +4,9 @@
 //! conversation is kept as a reference, to offer resuming it.
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
+use crate::agent::Agent;
 use crate::layout::{Dir, Node, PaneId, Tab, Tabs};
 use crate::limits::Limits;
 
@@ -23,7 +24,7 @@ pub struct Saved {
     #[serde(default)]
     pub cell: Option<[f32; 2]>,
     /// The last limits reported, to show them until the first report of this run.
-    #[serde(default, deserialize_with = "limits_or_none")]
+    #[serde(default, deserialize_with = "or_default")]
     pub limits: Limits,
     /// The window outside full screen. Absent in files from older versions.
     #[serde(default)]
@@ -54,8 +55,8 @@ impl Frame {
     }
 }
 
-/// Limits this version cannot read (another agent's) must not cost the user their tabs.
-fn limits_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Limits, D::Error> {
+/// What this version cannot read (another agent's) must not cost the user their tabs.
+fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
@@ -74,8 +75,9 @@ pub struct SavedTab {
 pub enum SavedNode {
     Pane {
         cwd: Option<String>,
-        /// Absent in files from older versions and in panes without Claude Code.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Any agent's: the name is from when there was only one. Absent in files from older
+        /// versions and in panes without an agent.
+        #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
         claude: Option<Conversation>,
     },
     Split {
@@ -87,10 +89,12 @@ pub enum SavedNode {
     },
 }
 
-/// A Claude Code conversation that can be resumed.
+/// An agent's conversation that can be resumed.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Conversation {
-    /// Its file name is the session id.
+    #[serde(default)]
+    pub agent: Agent,
+    /// Its file name holds the session id.
     pub transcript: PathBuf,
     /// It ran in `bypassPermissions`, a mode Claude Code does not restore on resume.
     pub bypass: bool,
@@ -99,18 +103,17 @@ pub struct Conversation {
 impl Conversation {
     /// The pane's conversation after a hook. The mode is kept while hooks do not report it
     /// (SessionStart never does, not even when resuming).
-    pub fn follow(current: Option<Self>, transcript: Option<PathBuf>, bypass: Option<bool>) -> Option<Self> {
+    pub fn follow(current: Option<Self>, agent: Agent, transcript: Option<PathBuf>, bypass: Option<bool>) -> Option<Self> {
         let Some(transcript) = transcript else { return current };
         let was = current.is_some_and(|c| c.transcript == transcript && c.bypass);
-        Some(Self { transcript, bypass: bypass.unwrap_or(was) })
+        Some(Self { agent, transcript, bypass: bypass.unwrap_or(was) })
     }
 
-    /// What to type in a shell to resume it; `None` unless the file is named after a UUID,
-    /// since this ends up at a prompt.
+    /// What to type in a shell to resume it; `None` unless its session id is a UUID, since
+    /// this ends up at a prompt.
     pub fn resume_command(&self) -> Option<String> {
-        let id = self.transcript.file_name()?.to_str()?.strip_suffix(".jsonl")?;
-        let uuid = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() });
-        uuid.then(|| format!("claude --resume {id}{}", if self.bypass { " --dangerously-skip-permissions" } else { "" }))
+        let id = self.agent.session_id(self.transcript.file_name()?.to_str()?.strip_suffix(".jsonl")?)?;
+        Some(self.agent.resume_command(id, self.bypass))
     }
 }
 
@@ -336,7 +339,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(format!("{ID}.jsonl"));
         std::fs::write(&file, "{}").unwrap();
-        let (open, gone) = (Conversation { transcript: file, bypass: true }, Conversation { transcript: dir.join("gone.jsonl"), bypass: false });
+        let (open, gone) = (Conversation { agent: Agent::Codex, transcript: file, bypass: true }, Conversation { agent: Agent::Claude, transcript: dir.join("gone.jsonl"), bypass: false });
         // 1 is fine, 2's transcript is gone, 3's directory is gone, 4 has no Claude.
         let cwd = |id: PaneId| Some(if id == 3 { "/no/such/dir/cardumen".into() } else { PathBuf::from("/") });
         let claude = |id: PaneId| match id {
@@ -347,7 +350,12 @@ mod tests {
         let saved = capture(&sample(), cwd, claude, true, true);
         let json = serde_json::to_string(&saved).unwrap();
         assert_eq!(parse(&json).unwrap(), saved);
-        assert_eq!(json.matches("\"claude\"").count(), 3, "nothing written for a pane without Claude");
+        assert_eq!(json.matches("\"claude\":{").count(), 3, "nothing written for a pane without an agent");
+        // A conversation of an agent of a newer version costs only that conversation.
+        let newer = parse(&json.replace("\"codex\"", "\"another\"")).unwrap();
+        assert_eq!(rebuild(&newer, &mut 0, None).1.len(), 4);
+        // One saved before there was an agent is Claude's.
+        assert_eq!(serde_json::from_str::<Conversation>(r#"{"transcript":"/a","bypass":false}"#).unwrap().agent, Agent::Claude);
         let (_, panes) = rebuild(&saved, &mut 0, None);
         assert_eq!(panes.into_iter().map(|p| p.2).collect::<Vec<_>>(), [Some(open), None, None, None]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -355,18 +363,23 @@ mod tests {
 
     #[test]
     fn resume_command_needs_a_uuid() {
-        let cmd = |name: &str, bypass| Conversation { transcript: Path::new("/p").join(name), bypass }.resume_command();
+        let cmd = |name: &str, bypass| Conversation { agent: Agent::Claude, transcript: Path::new("/p").join(name), bypass }.resume_command();
         assert_eq!(cmd(&format!("{ID}.jsonl"), false), Some(format!("claude --resume {ID}")));
         assert_eq!(cmd(&format!("{ID}.jsonl"), true), Some(format!("claude --resume {ID} --dangerously-skip-permissions")));
         for bad in ["x; echo hola.jsonl", ID, "51d16228-56fd-45dc-8020-79af85900a8\n.jsonl", "51d1622856fd-45dc-8020-79af85900a80-.jsonl", ".jsonl"] {
             assert_eq!(cmd(bad, false), None, "{bad}");
         }
+        let codex = |name: &str| Conversation { agent: Agent::Codex, transcript: Path::new("/p").join(name), bypass: true }.resume_command();
+        assert_eq!(codex(&format!("rollout-2027-01-01T16-38-50-{ID}.jsonl")), Some(format!("codex resume {ID}")));
+        for bad in [format!("{ID}.jsonl"), format!("rollout-{ID}.jsonl"), "rollout-2027-01-01T16-38-50-x; echo hola.jsonl".into(), "rollout-ñ.jsonl".into()] {
+            assert_eq!(codex(&bad), None, "{bad}");
+        }
     }
 
     #[test]
     fn follows_the_session_in_the_pane() {
-        let at = |t: &str, bypass| Some(Conversation { transcript: t.into(), bypass });
-        let follow = Conversation::follow;
+        let at = |t: &str, bypass| Some(Conversation { agent: Agent::Claude, transcript: t.into(), bypass });
+        let follow = |c, t, b| Conversation::follow(c, Agent::Claude, t, b);
         // SessionStart brings no mode, the first prompt does.
         assert_eq!(follow(None, Some("/a".into()), None), at("/a", false));
         assert_eq!(follow(at("/a", false), Some("/a".into()), Some(true)), at("/a", true));
