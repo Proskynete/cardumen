@@ -152,6 +152,8 @@ struct Pane {
     /// Prompt size of Claude's last reply, and output tokens of the whole session.
     context_tokens: Option<u64>,
     generated: Option<u64>,
+    /// The model's context window, as the session's hooks report it.
+    window: Option<u64>,
     /// The user looked at this pane since Claude last finished or asked.
     seen: bool,
 }
@@ -165,7 +167,18 @@ impl Pane {
     fn unread(&self) -> bool {
         !self.seen && self.claude.is_some_and(|c| c.claude == status::Claude::Done)
     }
+
+    /// Context of the open Claude session: tokens in use, the size they are measured
+    /// against and the percentage.
+    fn context_use(&self, configured: Option<u64>) -> Option<(u64, u64, u64)> {
+        let used = self.context_tokens.filter(|_| self.claude.is_some())?;
+        let window = context::context_window(used, configured, self.window);
+        Some((used, window, (used * 100 / window).min(100)))
+    }
 }
+
+/// From this percentage of the context on, compaction is near.
+const CONTEXT_WARN: u64 = 80;
 
 #[derive(Clone, Copy)]
 enum UiHit {
@@ -188,6 +201,8 @@ enum UiHit {
     PanelTitle,
     /// The panel's Claude card: opens the whole message (`State::panel_text`).
     ClaudeMessage,
+    /// The panel's "Compactar ahora": types `/compact` in the pane.
+    Compact(PaneId),
     /// The panel's "Ver los N abiertos": opens the PR dashboard on "Este repo".
     OpenPrs,
     /// A section tab of the PR dashboard.
@@ -501,7 +516,7 @@ impl State {
         };
         match session {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -693,10 +708,7 @@ impl State {
                 let pane = self.panes.get(&id);
                 let state = pane.and_then(|p| p.claude);
                 let ctx = pane.and_then(|p| p.ctx.as_deref());
-                let pct = pane.filter(|_| state.is_some()).and_then(|p| p.context_tokens).map(|used| {
-                    let window = context::context_window(used, self.config.context_window);
-                    format!(" · {}%", (used * 100 / window.max(1)).min(100))
-                });
+                let pct = pane.and_then(|p| p.context_use(self.config.context_window)).map(|(.., pct)| pct);
                 let (dot, mut detail) = match state {
                     Some(st) => match st.claude {
                         status::Claude::Waiting => (WARM, format!("te espera · {}", status::elapsed(st.since))),
@@ -706,7 +718,9 @@ impl State {
                     },
                     None => (theme::MUTED, "sin Claude".into()),
                 };
-                detail.push_str(pct.as_deref().unwrap_or(""));
+                if pct.is_some() {
+                    detail.push_str(" ·");
+                }
                 let badge = match (state.map(|s| s.claude), ctx) {
                     (Some(status::Claude::Waiting), _) => Some(("te toca".to_string(), WARM)),
                     (_, Some(c)) => Some((c.step().label(), theme::MUTED)),
@@ -727,7 +741,12 @@ impl State {
                 if let Some((t, c)) = badge {
                     self.pill(out, text_x + title_w + 6.0 * s, y + 4.0 * s, &t, c, if id == focused { SELECTED } else { PANEL });
                 }
-                out.push(label(text_x, y + 22.0 * s, detail, Face::Sans, 12.0 * s, false, if state.is_some() { dot } else { theme::MUTED }, text_w));
+                if let Some(pct) = pct {
+                    let dx = self.fonts.run(&detail, Face::Sans, 12.0 * s, false).width + 3.5 * s;
+                    let color = if pct >= CONTEXT_WARN { WARM } else { dot };
+                    out.push(label(text_x + dx, y + 22.0 * s, format!("{pct}%"), Face::Sans, 12.0 * s, false, color, text_w - dx));
+                }
+                out.push(label(text_x, y + 22.0 * s, detail, Face::Sans, 12.0 * s, false, dot, text_w));
                 out.push(label(text_x, y + 40.0 * s, "\u{e0a0}".into(), Face::Mono, 11.0 * s, false, theme::MUTED, 14.0 * s));
                 out.push(label(text_x + 14.0 * s, y + 40.0 * s, meta, Face::Sans, 11.5 * s, false, theme::MUTED, text_w - 14.0 * s));
                 self.sidebar_hits.push((row, id));
@@ -812,7 +831,7 @@ impl State {
         let title = self.tabs.active().name.clone().unwrap_or_else(|| self.pane_label(id));
         let ctx = pane.ctx.clone();
         let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
-        let (context_tokens, generated) = (pane.context_tokens, pane.generated);
+        let (context_use, generated) = (pane.context_use(self.config.context_window), pane.generated);
 
         let mut y = BAR_H * s;
         let title_px = 16.0 * s;
@@ -913,9 +932,7 @@ impl State {
             out.push(label(left, y, m, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
             y += 24.0 * s;
         }
-        if let Some(used) = context_tokens.filter(|_| claude.is_some()) {
-            let window = context::context_window(used, self.config.context_window);
-            let pct = (used * 100 / window.max(1)).min(100);
+        if let Some((used, window, pct)) = context_use {
             let mut text = format!("Contexto {} de {} · {pct}%", context::tokens_short(used), context::tokens_short(window));
             if let Some(g) = generated {
                 text.push_str(&format!(" · {} generados", context::tokens_short(g)));
@@ -924,9 +941,23 @@ impl State {
             y += 19.0 * s;
             let bar = Rect { x: left, y, w: tw, h: 3.0 * s };
             out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
-            let color = if pct >= 80 { WARM } else { theme::ACCENT };
+            let warn = pct >= CONTEXT_WARN;
+            let color = if warn { WARM } else { theme::ACCENT };
             out.push(Chrome::Round { rect: Rect { w: (tw * pct as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
             y += 14.0 * s;
+            if warn {
+                let text = "Cerca de compactarse";
+                out.push(label(left, y, text.into(), Face::Sans, 11.5 * s, false, WARM, tw));
+                // Only between turns: while it waits, Enter would answer the request.
+                if claude == Some(status::Claude::Done) {
+                    let x = left + self.fonts.run(text, Face::Sans, 11.5 * s, false).width + 12.0 * s;
+                    let link = "Compactar ahora ›";
+                    let w = self.fonts.run(link, Face::Sans, 11.5 * s, false).width;
+                    out.push(label(x, y, link.into(), Face::Sans, 11.5 * s, false, theme::ACCENT, w + s));
+                    self.ui_hits.push((Rect { x, y, w, h: 18.0 * s }, UiHit::Compact(id)));
+                }
+                y += 24.0 * s;
+            }
         }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
@@ -2895,7 +2926,7 @@ impl State {
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
         let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
         let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some_and(|(p, _)| !links::is_image(&p)));
-        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
+        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::Compact(_) | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
             self.pointer = over_link;
@@ -3723,7 +3754,11 @@ impl ApplicationHandler<UserEvent> for App {
                         pane.about = None;
                     }
                 }
-                if let Some(path) = hook.transcript.clone() {
+                pane.window = hook.window.or(pane.window);
+                if claude.is_none() {
+                    // The session ended (also on /clear): its numbers are not the next one's.
+                    (pane.window, pane.context_tokens, pane.generated) = (None, None, None);
+                } else if let Some(path) = hook.transcript.clone() {
                     let _ = st.ctx_tx.send(context::Request::Transcript(id, path));
                 }
                 if matches!(claude, Some(status::Claude::Done | status::Claude::Waiting)) {
@@ -4086,6 +4121,14 @@ impl ApplicationHandler<UserEvent> for App {
                             st.last_title_click = Some(now);
                             if double && st.renaming.is_none() {
                                 st.start_rename(st.tabs.active);
+                            }
+                            return;
+                        }
+                        Some(UiHit::Compact(id)) => {
+                            st.commit_rename();
+                            // The state may have changed since the link was drawn.
+                            if st.panes.get(&id).and_then(|p| p.claude).is_some_and(|c| c.claude == status::Claude::Done) {
+                                st.type_prompt(id, "/compact");
                             }
                             return;
                         }
