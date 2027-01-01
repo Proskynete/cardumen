@@ -37,7 +37,7 @@ use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersKeyState, ModifiersState, NamedKey, PhysicalKey};
@@ -451,6 +451,8 @@ struct State {
     ctx_tx: std::sync::mpsc::Sender<context::Request>,
     /// Last seen structure (without directories) and when to save it.
     saved_shape: Option<session_file::Saved>,
+    /// The window as it was last outside full screen.
+    frame: Option<session_file::Frame>,
     /// Shells started before fonts loaded, waiting for `spawn_pane` to adopt them.
     prespawned: HashMap<PaneId, Session>,
     /// Panes last reported on screen to the context worker.
@@ -3806,7 +3808,17 @@ impl State {
     fn snapshot(&self, with_cwd: bool) -> session_file::Saved {
         let cwd = |id: PaneId| if with_cwd { self.panes.get(&id).and_then(|p| p.session.cwd()) } else { None };
         let claude = |id: PaneId| self.panes.get(&id).and_then(|p| p.conversation.clone());
-        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), limits: self.limits.clone(), ..session_file::capture(&self.tabs, cwd, claude, self.sidebar, self.panel) }
+        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), limits: self.limits.clone(), window: self.frame, ..session_file::capture(&self.tabs, cwd, claude, self.sidebar, self.panel) }
+    }
+
+    fn update_frame(&mut self) {
+        if self.window.fullscreen().is_none()
+            && let Ok(at) = self.window.outer_position()
+        {
+            let scale = self.window.scale_factor();
+            let (at, size) = (at.to_logical::<f64>(scale), self.window.inner_size().to_logical::<f64>(scale));
+            self.frame = Some(session_file::Frame { x: at.x, y: at.y, w: size.width, h: size.height });
+        }
     }
 
     fn save_session(&self) {
@@ -3899,9 +3911,19 @@ impl ApplicationHandler<UserEvent> for App {
         if self.state.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let saved = session_file::path().and_then(|p| session_file::load(&p));
+        let screens: Vec<_> = event_loop
+            .available_monitors()
+            .map(|m| {
+                let (at, size) = (m.position().to_logical(m.scale_factor()), m.size().to_logical(m.scale_factor()));
+                session_file::Frame { x: at.x, y: at.y, w: size.width, h: size.height }
+            })
+            .collect();
+        let frame = saved.as_ref().and_then(|s| s.window?.fit(&screens));
+        let size = frame.map_or(LogicalSize::new(1320.0, 820.0), |f| LogicalSize::new(f.w, f.h));
+        let mut attrs = Window::default_attributes()
             .with_title("cardumen")
-            .with_inner_size(LogicalSize::new(1320.0, 820.0))
+            .with_inner_size(size)
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true)
             .with_title_hidden(true)
@@ -3910,6 +3932,9 @@ impl ApplicationHandler<UserEvent> for App {
                 config::MetaOption::Left => OptionAsAlt::OnlyLeft,
                 config::MetaOption::Right => OptionAsAlt::OnlyRight,
             });
+        if let Some(f) = frame {
+            attrs = attrs.with_position(LogicalPosition::new(f.x, f.y));
+        }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         self.menu = Some(menu::install());
         // Without IME, macOS dead keys (´ + e) never compose into é.
@@ -3920,7 +3945,7 @@ impl ApplicationHandler<UserEvent> for App {
         let scale = window.scale_factor() as f32;
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut next_id = 0;
-        let restored = session_file::path().and_then(|p| session_file::load(&p)).map(|saved| {
+        let restored = saved.map(|saved| {
             let (tabs, panes) = session_file::rebuild(&saved, &mut next_id, home.as_deref());
             (saved, tabs, panes)
         });
@@ -4028,6 +4053,7 @@ impl ApplicationHandler<UserEvent> for App {
                 context::spawn(move |u| proxy.send_event(UserEvent::Context(u)).is_ok(), session::cwd_of)
             },
             saved_shape: None,
+            frame: None,
             prespawned,
             visible_sent: vec![],
             save_at: None,
@@ -4987,6 +5013,7 @@ impl ApplicationHandler<UserEvent> for App {
             st.badge = waiting;
             dock::set_badge(waiting);
         }
+        st.update_frame();
         let shape = st.snapshot(false);
         if st.saved_shape.as_ref() != Some(&shape) {
             st.saved_shape = Some(shape);

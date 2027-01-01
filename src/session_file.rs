@@ -25,6 +25,33 @@ pub struct Saved {
     /// The last limits reported, to show them until the first report of this run.
     #[serde(default, deserialize_with = "limits_or_none")]
     pub limits: Limits,
+    /// The window outside full screen. Absent in files from older versions.
+    #[serde(default)]
+    pub window: Option<Frame>,
+}
+
+/// Position and size of a window or a screen, in points from the main screen's top left.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Frame {
+    /// The saved window on today's screens: the one holding most of its title bar limits its
+    /// size. `None` when no screen shows enough of that bar to drag the window by it.
+    pub fn fit(self, screens: &[Frame]) -> Option<Frame> {
+        const GRIP: f64 = 100.0;
+        const MIN: (f64, f64) = (480.0, 320.0);
+        let shown = |s: &Frame| (self.x + self.w).min(s.x + s.w) - self.x.max(s.x);
+        let screen = screens
+            .iter()
+            .filter(|s| self.y >= s.y && self.y < s.y + s.h - GRIP && shown(s) >= GRIP)
+            .max_by(|a, b| shown(a).total_cmp(&shown(b)))?;
+        Some(Frame { w: self.w.min(screen.w).max(MIN.0), h: self.h.min(screen.h).max(MIN.1), ..self })
+    }
 }
 
 /// Limits this version cannot read (another agent's) must not cost the user their tabs.
@@ -122,7 +149,7 @@ pub fn capture(
             root: node(&t.root, &pane),
         })
         .collect();
-    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel, cell: None, limits: Limits::default() }
+    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel, cell: None, limits: Limits::default(), window: None }
 }
 
 /// A restored pane: its id, start directory and conversation to offer.
@@ -261,6 +288,23 @@ mod tests {
     fn file_without_cell_size_still_loads() {
         let old = r#"{"version":1,"tabs":[{"root":{"pane":{"cwd":null}}}],"active":0,"sidebar":true,"panel":true}"#;
         assert_eq!(parse(old).unwrap().cell, None);
+        assert_eq!(parse(old).unwrap().window, None);
+    }
+
+    #[test]
+    fn window_fits_the_screens_of_today() {
+        let f = |x, y, w, h| Frame { x, y, w, h };
+        let (main, left) = (f(0.0, 0.0, 1440.0, 900.0), f(-1920.0, 0.0, 1920.0, 1080.0));
+        let two = [main, left];
+        for same in [f(100.0, 50.0, 1000.0, 700.0), f(-1500.0, 30.0, 1400.0, 1000.0), f(1300.0, 600.0, 900.0, 800.0)] {
+            assert_eq!(same.fit(&two), Some(same), "partly outside is where the user left it");
+        }
+        // The second screen is gone, or only a sliver of the title bar would show.
+        assert_eq!(f(-1500.0, 30.0, 1400.0, 1000.0).fit(&[main]), None);
+        assert_eq!(f(1400.0, 30.0, 900.0, 700.0).fit(&[main]), None);
+        assert_eq!(f(100.0, -50.0, 900.0, 700.0).fit(&[main]), None);
+        assert_eq!(f(100.0, 890.0, 900.0, 700.0).fit(&[main]), None);
+        assert_eq!(f(0.0, 0.0, 3000.0, 10.0).fit(&[main]), Some(f(0.0, 0.0, 1440.0, 320.0)));
     }
 
     #[test]
@@ -359,6 +403,7 @@ mod tests {
             panel: false,
             cell: None,
             limits: Limits::default(),
+            window: None,
         };
         let mut next = 0;
         let (tabs, panes) = rebuild(&saved, &mut next, None);
@@ -377,6 +422,7 @@ mod tests {
         let file = dir.join("session.json");
         let mut saved = capture(&sample(), |_| None, |_| None, true, false);
         saved.cell = Some([9.0, 18.0]);
+        saved.window = Some(Frame { x: -900.0, y: 25.0, w: 1000.5, h: 700.0 });
         store(&file, &saved).unwrap();
         assert_eq!(load(&file), Some(saved));
         assert!(!file.with_extension("json.tmp").exists());
