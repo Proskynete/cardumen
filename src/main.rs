@@ -882,7 +882,81 @@ impl State {
         let size = self.window.inner_size();
         let (x0, height) = (size.width as f32 - pw, size.height as f32);
         out.push(Chrome::Rect { rect: Rect { x: x0, y: 0.0, w: pw, h: height }, color: PANEL });
+        let mut footer = vec![];
+        let bottom = self.panel_footer(&mut footer, x0, pw, height);
+        let first = self.ui_hits.len();
+        self.panel_body(out, x0, pw, bottom);
+        // The footer covers what does not fit above it, clicks included.
+        for (r, _) in &mut self.ui_hits[first..] {
+            r.h = r.h.min((bottom - r.y).max(0.0));
+        }
+        out.extend(footer);
         out.push(Chrome::Rect { rect: Rect { x: x0, y: 0.0, w: s, h: height }, color: HAIRLINE });
+    }
+
+    /// Fixed at the bottom of the panel: the context of the pane's agent and the limits of its
+    /// plan. Returns its top, or `height` when there is nothing to show.
+    fn panel_footer(&mut self, out: &mut Vec<Chrome>, x0: f32, pw: f32, height: f32) -> f32 {
+        let s = self.scale();
+        let left = x0 + 18.0 * s;
+        let tw = pw - 36.0 * s;
+        let id = self.focused_id();
+        let Some(pane) = self.panes.get(&id) else { return height };
+        let claude = pane.claude.map(|c| c.claude);
+        let (context_use, generated) = (pane.context_use(self.config.context_window), pane.generated);
+        let now = epoch_now();
+        let limits = claude.map_or(vec![], |_| self.limits.of(limits::Agent::Claude, now));
+        if context_use.is_none() && limits.is_empty() {
+            return height;
+        }
+        let context_h = context_use.map_or(0.0, |(_, _, pct)| if pct >= CONTEXT_WARN { 57.0 } else { 33.0 });
+        let top = height - (22.0 + context_h + 19.0 * limits.len() as f32) * s;
+        out.push(Chrome::Rect { rect: Rect { x: x0, y: top, w: pw, h: height - top }, color: PANEL });
+        out.push(Chrome::Rect { rect: Rect { x: x0, y: top, w: pw, h: s }, color: HAIRLINE });
+        let mut y = top + 12.0 * s;
+        if let Some((used, window, pct)) = context_use {
+            let mut text = format!("Contexto {} de {} · {pct}%", context::tokens_short(used), context::tokens_short(window));
+            if let Some(g) = generated {
+                text.push_str(&format!(" · {} generados", context::tokens_short(g)));
+            }
+            out.push(label(left, y, text, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
+            y += 19.0 * s;
+            let bar = Rect { x: left, y, w: tw, h: 3.0 * s };
+            out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
+            let warn = pct >= CONTEXT_WARN;
+            let color = if warn { WARM } else { theme::ACCENT };
+            out.push(Chrome::Round { rect: Rect { w: (tw * pct as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
+            y += 14.0 * s;
+            if warn {
+                let text = "Cerca de compactarse";
+                out.push(label(left, y, text.into(), Face::Sans, 11.5 * s, false, WARM, tw));
+                // Only between turns: while it waits, Enter would answer the request.
+                if claude == Some(status::Claude::Done) {
+                    let x = left + self.fonts.run(text, Face::Sans, 11.5 * s, false).width + 12.0 * s;
+                    let link = "Compactar ahora ›";
+                    let w = self.fonts.run(link, Face::Sans, 11.5 * s, false).width;
+                    out.push(label(x, y, link.into(), Face::Sans, 11.5 * s, false, theme::ACCENT, w + s));
+                    self.ui_hits.push((Rect { x, y, w, h: 18.0 * s }, UiHit::Compact(id)));
+                }
+                y += 24.0 * s;
+            }
+        }
+        for l in &limits {
+            let color = if l.near() { WARM } else { theme::MUTED };
+            out.push(label(left, y, format!("Límite {}", l.name()), Face::Sans, 11.5 * s, false, color, 64.0 * s));
+            out.push(label(left + 64.0 * s, y, l.status(now), Face::Sans, 11.5 * s, false, color, 124.0 * s));
+            let bar = Rect { x: left + 192.0 * s, y: y + 6.0 * s, w: tw - 192.0 * s, h: 3.0 * s };
+            out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
+            let color = if l.near() { WARM } else { theme::ACCENT };
+            out.push(Chrome::Round { rect: Rect { w: (bar.w * l.used as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
+            y += 19.0 * s;
+        }
+        top
+    }
+
+    /// The panel above its footer, which starts at `height`.
+    fn panel_body(&mut self, out: &mut Vec<Chrome>, x0: f32, pw: f32, height: f32) {
+        let s = self.scale();
         let left = x0 + 18.0 * s;
         let tw = pw - 36.0 * s;
         let id = self.focused_id();
@@ -891,7 +965,6 @@ impl State {
         let ctx = pane.ctx.clone();
         let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
         let (ci_fetching, ci_notice) = (pane.ci_fetching, pane.ci_notice.clone());
-        let (context_use, generated) = (pane.context_use(self.config.context_window), pane.generated);
 
         let mut y = BAR_H * s;
         let title_px = 16.0 * s;
@@ -991,48 +1064,6 @@ impl State {
         if let Some(m) = model.filter(|_| claude.is_some()) {
             out.push(label(left, y, m, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
             y += 24.0 * s;
-        }
-        if let Some((used, window, pct)) = context_use {
-            let mut text = format!("Contexto {} de {} · {pct}%", context::tokens_short(used), context::tokens_short(window));
-            if let Some(g) = generated {
-                text.push_str(&format!(" · {} generados", context::tokens_short(g)));
-            }
-            out.push(label(left, y, text, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
-            y += 19.0 * s;
-            let bar = Rect { x: left, y, w: tw, h: 3.0 * s };
-            out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
-            let warn = pct >= CONTEXT_WARN;
-            let color = if warn { WARM } else { theme::ACCENT };
-            out.push(Chrome::Round { rect: Rect { w: (tw * pct as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
-            y += 14.0 * s;
-            if warn {
-                let text = "Cerca de compactarse";
-                out.push(label(left, y, text.into(), Face::Sans, 11.5 * s, false, WARM, tw));
-                // Only between turns: while it waits, Enter would answer the request.
-                if claude == Some(status::Claude::Done) {
-                    let x = left + self.fonts.run(text, Face::Sans, 11.5 * s, false).width + 12.0 * s;
-                    let link = "Compactar ahora ›";
-                    let w = self.fonts.run(link, Face::Sans, 11.5 * s, false).width;
-                    out.push(label(x, y, link.into(), Face::Sans, 11.5 * s, false, theme::ACCENT, w + s));
-                    self.ui_hits.push((Rect { x, y, w, h: 18.0 * s }, UiHit::Compact(id)));
-                }
-                y += 24.0 * s;
-            }
-        }
-        // Limits of the plan of the agent in this pane.
-        let limits = claude.map_or(vec![], |_| self.limits.of(limits::Agent::Claude, epoch_now()));
-        for l in &limits {
-            let color = if l.near() { WARM } else { theme::MUTED };
-            out.push(label(left, y, format!("Límite {}", l.name()), Face::Sans, 11.5 * s, false, color, 64.0 * s));
-            out.push(label(left + 64.0 * s, y, l.status(epoch_now()), Face::Sans, 11.5 * s, false, color, 124.0 * s));
-            let bar = Rect { x: left + 192.0 * s, y: y + 6.0 * s, w: tw - 192.0 * s, h: 3.0 * s };
-            out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
-            let color = if l.near() { WARM } else { theme::ACCENT };
-            out.push(Chrome::Round { rect: Rect { w: (bar.w * l.used as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
-            y += 19.0 * s;
-        }
-        if !limits.is_empty() {
-            y += 6.0 * s;
         }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
@@ -1202,7 +1233,7 @@ impl State {
         }
         let mpx = 11.5 * s;
         for (i, f) in c.files.iter().take(limit).enumerate() {
-            if y > height {
+            if y + 20.0 * s > height {
                 break;
             }
             self.ui_hits.push((Rect { x: left, y, w: tw, h: 20.0 * s }, UiHit::DiffFile(i)));
