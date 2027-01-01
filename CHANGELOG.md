@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/Proskynete/cardumen/compare/v0.2.0...v0.3.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **ci:** signal a CI failure and send its log to Claude ([#61](https://github.com/Proskynete/cardumen/issues/61)) ([483e9f2](https://github.com/Proskynete/cardumen/commit/483e9f25ffafb15a420ce044cbf48d8f9b0c5de9))
+* **context:** look up PRs again when the window gets the focus ([#64](https://github.com/Proskynete/cardumen/issues/64)) ([c39f4bf](https://github.com/Proskynete/cardumen/commit/c39f4bf5509bcf2792fdb2a95b50aa8932ac65bd))
+* **limits:** show the Claude plan's limits in the sidebar ([#63](https://github.com/Proskynete/cardumen/issues/63)) ([829c23a](https://github.com/Proskynete/cardumen/commit/829c23a32b5f83e50311b3f45b1cfa3a61e058f4))
+* **nav:** folder popup under the cursor for cd ([#65](https://github.com/Proskynete/cardumen/issues/65)) ([7f73310](https://github.com/Proskynete/cardumen/commit/7f7331074085328abec52a8a36fd7e69a68df9b8))
+* **session:** offer to resume each pane's Claude Code conversation ([#59](https://github.com/Proskynete/cardumen/issues/59)) ([9396291](https://github.com/Proskynete/cardumen/commit/9396291497c25025fba808edfa6e5f275f553415))
+* **worktree:** clean up merged worktrees from Cmd+P ([#62](https://github.com/Proskynete/cardumen/issues/62)) ([3e958e9](https://github.com/Proskynete/cardumen/commit/3e958e9eee036e4dc01021eed6a4815656798a27))
+
 ## [0.2.0](https://github.com/Proskynete/cardumen/compare/v0.1.3...v0.2.0) (2027-01-01)
 
 
