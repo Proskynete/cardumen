@@ -41,6 +41,10 @@ pub struct Hook {
     pub transcript: Option<PathBuf>,
     /// The model's context window in tokens (Claude Code 2.1.345+).
     pub window: Option<u64>,
+    /// Whether the session runs in `bypassPermissions`, when the event says its mode.
+    pub bypass: Option<bool>,
+    /// Fired inside a subagent: the window and mode are not the session's.
+    pub subagent: bool,
     /// SessionStart: only fills in a missing state (see `transition`).
     pub start: bool,
 }
@@ -56,8 +60,9 @@ pub fn parse(line: &str) -> Option<(PaneId, Option<Claude>, Hook)> {
         ask: (state == Some(Claude::Waiting)).then(|| crate::context::permission_summary(&v)).flatten(),
         about: (state == Some(Claude::Waiting)).then(|| crate::notify::about(&v)).flatten(),
         transcript: v["transcript_path"].as_str().map(PathBuf::from),
-        // A subagent's hooks report its own model's window, not the session's.
-        window: v["context_window"]["context_window_size"].as_u64().filter(|_| v["agent_id"].is_null()),
+        window: v["context_window"]["context_window_size"].as_u64(),
+        bypass: v["permission_mode"].as_str().map(|m| m == "bypassPermissions"),
+        subagent: !v["agent_id"].is_null(),
         start: false,
     });
     hook.start = event == "start";
@@ -157,12 +162,16 @@ mod tests {
         assert_eq!(parse("1 end"), Some((1, None, none.clone())));
         assert_eq!(parse("1 start"), Some((1, Some(Claude::Done), Hook { start: true, ..none })));
         let (_, _, hook) = parse(r#"4 waiting {"transcript_path":"/t.jsonl","tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
-        assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), about: None, transcript: Some("/t.jsonl".into()), window: None, start: false });
+        assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), about: None, transcript: Some("/t.jsonl".into()), ..Hook::default() });
         let (_, _, hook) = parse(r#"4 stop {"transcript_path":"/t.jsonl"}"#).unwrap();
         assert_eq!((hook.ask, hook.window), (None, None));
         let window = |json: &str| parse(&format!("4 tool {json}")).unwrap().2.window;
         assert_eq!(window(r#"{"context_window":{"context_window_size":1000000}}"#), Some(1_000_000));
-        assert_eq!(window(r#"{"agent_id":"a1","context_window":{"context_window_size":200000}}"#), None);
+        let bypass = |json: &str| parse(&format!("4 prompt {json}")).unwrap().2.bypass;
+        assert_eq!(bypass(r#"{"permission_mode":"bypassPermissions"}"#), Some(true));
+        assert_eq!(bypass(r#"{"permission_mode":"default"}"#), Some(false));
+        assert_eq!(bypass("{}"), None);
+        assert!(parse(r#"4 tool {"agent_id":"a1"}"#).unwrap().2.subagent);
         assert_eq!(parse("1 dance"), None);
         assert_eq!(parse("x waiting"), None);
         assert_eq!(parse(""), None);

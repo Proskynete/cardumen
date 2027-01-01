@@ -24,7 +24,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 - **Uso de Claude Code**: tokens, tareas, tiempo de agente, tokens por día, cuándo trabajas y desglose por modelo y proyecto, leído de los transcripts locales.
 
   ![Panel de uso de Claude Code](docs/uso.png)
-- **Vuelve donde lo dejaste**: al abrirla recupera pestañas, nombres, paneles y carpetas.
+- **Vuelve donde lo dejaste**: al abrirla recupera pestañas, nombres, paneles y carpetas. Donde tenías una sesión de Claude Code, deja escrito `claude --resume` con esa conversación: Enter la retoma, Ctrl+C la descarta.
 - **Bienvenida con Tiburoncín** y la información de tu Mac.
 
 ## Liviana y privada
