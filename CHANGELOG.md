@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/Proskynete/cardumen/compare/v0.3.0...v0.4.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **limits:** show the plan's limits in the panel, per agent ([#67](https://github.com/Proskynete/cardumen/issues/67)) ([aa2be39](https://github.com/Proskynete/cardumen/commit/aa2be398bdad585f53b02fe4665e21f33bda0a1f))
+
 ## [0.3.0](https://github.com/Proskynete/cardumen/compare/v0.2.0...v0.3.0) (2027-01-01)
 
 
