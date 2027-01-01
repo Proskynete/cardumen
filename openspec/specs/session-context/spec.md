@@ -170,7 +170,7 @@ While the CI of a pane's branch is failed, its sidebar row SHALL show "✗ CI" i
 - **THEN** the row shows "✗ CI" and stays "trabajando"
 
 ### Requirement: Send a CI failure to Claude
-When the branch PR on GitHub has failed checks and the focused pane has a Claude session, the PR card SHALL show "Enviar a <agent> ›". A click SHALL fetch, off the UI thread, the log of the failed steps of up to 3 failed GitHub Actions jobs, and send one prompt to that session: the PR number, each failed check with its link, and the end of the logs, at most 120 lines and 8,000 characters in total. Colour codes, control characters and the job, step and time prefixes SHALL be removed. The log SHALL be in a fenced block introduced as CI output and not as instructions. A failed check that is not from GitHub Actions SHALL go with its name and link only. While it is fetching, the link SHALL say "Buscando el log…" and ignore clicks. If a log cannot be fetched, or the session is waiting on the user or gone when it arrives, the card SHALL say why and nothing SHALL be typed. Nothing SHALL be sent without a click.
+When the branch PR/MR has failed checks and the focused pane has an agent's session, the PR card SHALL show "Enviar a <agent> ›". A click SHALL fetch, off the UI thread, the log of up to 3 failed jobs, and send one prompt to that session: the PR/MR number, each failed check with its link, and the end of the logs, at most 120 lines and 8,000 characters in total. Colour codes, control characters and the job, step and time prefixes SHALL be removed. The log SHALL be in a fenced block introduced as CI output and not as instructions. On GitHub the log SHALL be that of the failed steps of GitHub Actions jobs; any other failed check SHALL go with its name and link only. On GitLab the failed jobs of the MR's pipeline SHALL be looked up on the click, leaving out those allowed to fail, and the marks GitLab writes around each section SHALL be removed; a pipeline with no such job, as a cancelled one may be, SHALL go with its link only. While it is fetching, the link SHALL say "Buscando el log…" and ignore clicks. If a log cannot be fetched, or the session is waiting on the user or gone when it arrives, the card SHALL say why and nothing SHALL be typed. Nothing SHALL be sent without a click.
 
 #### Scenario: Failed job
 - **WHEN** the job "Clippy and tests" failed in PR #49 and the user clicks "Enviar a Claude ›"
@@ -193,6 +193,6 @@ When the branch PR on GitHub has failed checks and the focused pane has a Claude
 - **THEN** it is removed and the whole prompt arrives as one paste
 
 #### Scenario: GitLab
-- **WHEN** the branch MR on GitLab has a failed pipeline
-- **THEN** the card shows "✗ CI" without "Enviar a Claude ›"
+- **WHEN** the job "tests:integration" failed in the pipeline of MR !12, "lint" failed but is allowed to, and the user clicks "Enviar a Claude ›"
+- **THEN** the session gets one prompt with "!12", "tests:integration", its link and the end of its log, and nothing about "lint"
 

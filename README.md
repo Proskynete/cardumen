@@ -19,7 +19,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 - **También con Codex**: una sesión de Codex se sigue igual que una de Claude Code: estado, *Resumen*, contexto, límites, avisos al teléfono y `codex resume` al reabrir. El panel de *Uso* es solo de Claude Code.
 - **Límites de tu plan a la vista**: el panel *Resumen* muestra cuánto llevas usado de la ventana de 5 horas y de la de 7 días. Desde el 80% dice a qué hora se reinicia y avisa también al pie del sidebar. Es lo que informa cada agente: sin consultas a la red ni credenciales.
 - **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje (clic para verlo completo), el contexto usado (con aviso y un clic para compactar desde el 80%) y los tokens generados, el PR/MR y qué cambió en el código.
-- **CI en rojo, directo a Claude**: sigue el CI también en las pestañas que no estás viendo. Si falla, la sesión muestra *✗ CI* y vuelve a quedar sin leer. *Enviar a Claude ›*, en la tarjeta del PR, le manda el final del log de los jobs que fallaron (el log, solo en GitHub Actions).
+- **CI en rojo, directo a Claude**: sigue el CI también en las pestañas que no estás viendo. Si falla, la sesión muestra *✗ CI* y vuelve a quedar sin leer. *Enviar a Claude ›*, en la tarjeta del PR, le manda el final del log de los jobs que fallaron (en GitHub Actions y en GitLab).
 - **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
 - **Diff completo con comentarios para Claude** (Cmd+G): eliges líneas, las comentas y Cardumen le manda todos los comentarios a la sesión de Claude como un solo prompt.
 - **Visor de archivos**: Cmd+clic en cualquier ruta, también `src/main.rs:120`, abre el archivo en esa línea, con números de línea y resaltado básico.
@@ -76,7 +76,7 @@ Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
 | Arrastrar, Cmd+Shift+←/→ | mover la pestaña |
 | Doble clic (pestaña o título del panel), Cmd+Shift+R | renombrar la pestaña |
 | Cmd+J | ir a la sesión que te espera y, después, a las que terminaron y no has visto (otra vez: la siguiente) |
-| Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto; *Limpiar · rama* borra, previa confirmación, un worktree cuyo PR de GitHub ya se mergeó |
+| Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto; *Limpiar · rama* borra, previa confirmación, un worktree cuyo PR o MR ya se mergeó |
 | Cmd+B | mostrar / ocultar el sidebar de sesiones |
 | Cmd+I | mostrar / ocultar el panel Resumen |
 | Cmd+G | ver el diff completo (clic elige líneas, c comenta, s envía los comentarios a Claude, v ver el archivo) |

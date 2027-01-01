@@ -102,6 +102,12 @@ fn glab_ci(mr: &Value) -> Option<Ci> {
     }
 }
 
+/// A failed GitLab pipeline as one check: its jobs are only looked up to send them (`ci`).
+fn glab_failed(mr: &Value) -> Vec<Check> {
+    let url = mr["head_pipeline"]["web_url"].as_str().filter(|_| glab_ci(mr) == Some(Ci::Failed));
+    url.map(|url| Check { name: "Pipeline".into(), url: url.into() }).into_iter().collect()
+}
+
 /// Open PRs/MRs of the repository: the newest few, plus how many there are.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct OpenPrs {
@@ -306,7 +312,7 @@ pub fn parse_gh(json: &str) -> Option<Pr> {
 /// The branch's MR, with its CI.
 pub fn parse_glab(json: &str) -> Option<Pr> {
     let v: Value = serde_json::from_str(json).ok()?;
-    Some(Pr { ci: glab_ci(&v), ..glab_mr(&v)? })
+    Some(Pr { ci: glab_ci(&v), failed: glab_failed(&v), ..glab_mr(&v)? })
 }
 
 /// A `gh pr list` / `glab mr list` JSON array: the newest `PR_LIST_SHOWN` and the count.
@@ -1118,6 +1124,9 @@ mod tests {
         assert_eq!(gl("success"), Some(Ci::Passed));
         assert_eq!(gl("manual"), None);
         assert_eq!(parse_glab(r#"{"iid":1,"title":"t","state":"opened"}"#).unwrap().ci, None);
+        let failed = |status: &str| parse_glab(&format!(r#"{{"iid":1,"title":"t","state":"opened","head_pipeline":{{"status":"{status}","web_url":"https://gl.dev/a/-/pipelines/7"}}}}"#)).unwrap().failed;
+        assert_eq!(failed("failed"), [Check { name: "Pipeline".into(), url: "https://gl.dev/a/-/pipelines/7".into() }]);
+        assert_eq!(failed("running"), []);
         // The open list never carries CI.
         let list = parse_list(&format!(r#"[{{"number":1,"title":"t","state":"OPEN","statusCheckRollup":[{bad}]}}]"#), gh_pr).unwrap();
         assert_eq!(list.list[0].ci, None);
