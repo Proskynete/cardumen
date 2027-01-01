@@ -4,9 +4,10 @@
 //! conversation is kept as a reference, to offer resuming it.
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::layout::{Dir, Node, PaneId, Tab, Tabs};
+use crate::limits::Limits;
 
 const VERSION: u32 = 1;
 
@@ -21,6 +22,14 @@ pub struct Saved {
     /// the shells before fonts load. Absent in files from older versions.
     #[serde(default)]
     pub cell: Option<[f32; 2]>,
+    /// The last limits reported, to show them until the first report of this run.
+    #[serde(default, deserialize_with = "limits_or_none")]
+    pub limits: Limits,
+}
+
+/// Limits this version cannot read (another agent's) must not cost the user their tabs.
+fn limits_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Limits, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -107,7 +116,7 @@ pub fn capture(
             root: node(&t.root, &pane),
         })
         .collect();
-    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel, cell: None }
+    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel, cell: None, limits: Limits::default() }
 }
 
 /// A restored pane: its id, start directory and conversation to offer.
@@ -243,6 +252,20 @@ mod tests {
         assert_eq!(parse(old).unwrap().cell, None);
     }
 
+    #[test]
+    fn limits_survive_and_never_cost_the_tabs() {
+        let limits = crate::limits::parse(r#"1 limits {"rate_limits":{"five_hour":{"used_percentage":84,"resets_at":100}}}"#).unwrap();
+        let saved = Saved { limits, ..capture(&sample(), |_| None, |_| None, true, true) };
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(parse(&json), Some(saved.clone()));
+        // An agent of a newer version, and a file from before limits were saved.
+        let bare = Saved { limits: Limits::default(), ..saved };
+        assert_eq!(parse(&json.replace("\"claude\"", "\"another\"")), Some(bare.clone()));
+        let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+        old.as_object_mut().unwrap().remove("limits").unwrap();
+        assert_eq!(parse(&old.to_string()), Some(bare));
+    }
+
     const ID: &str = "51d16228-56fd-45dc-8020-79af85900a80";
 
     #[test]
@@ -317,6 +340,7 @@ mod tests {
             sidebar: true,
             panel: false,
             cell: None,
+            limits: Limits::default(),
         };
         let mut next = 0;
         let (tabs, panes) = rebuild(&saved, &mut next, None);

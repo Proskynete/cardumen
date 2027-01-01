@@ -4,12 +4,15 @@
 //! only thing the rest of the app knows. Another agent is a variant here: its entry in `ALL`
 //! and its arms in the methods below, which the compiler asks for.
 
+use serde::{Deserialize, Serialize};
+
 /// From this percentage of a limit on, it shows warm and with its reset time.
 const WARN: u8 = 80;
 /// The reset time of one window can vary a little between reports.
 const SAME_WINDOW: i64 = 60;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
 pub enum Agent {
     Claude,
 }
@@ -45,7 +48,7 @@ impl Agent {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Window {
     /// Length: what tells one window of an agent from another.
     hours: u32,
@@ -77,7 +80,7 @@ impl Window {
 
 /// The windows of every agent, shortest first. They belong to the account: every session of
 /// an agent reports the same ones.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub struct Limits(Vec<(Agent, Window)>);
 
 /// Parse a report; `None` if it is another line or has no limits.

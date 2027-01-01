@@ -25,7 +25,7 @@ Show how much of the Claude plan's 5-hour and 7-day limits is used, live, withou
 ### Requirement: Show the limits
 The **Resumen** panel SHALL show, in its footer and under the context of the focused pane's agent, one row per window of its plan: "Límite 5 h", the used percentage and a thin bar. Claude Code is the only agent for now, with its 5-hour and 7-day windows. A window at 80% or more SHALL be warm, with its reset in local time: "84% · hasta 17:50", or the weekday and the time when it is not today. The bottom of the sidebar, above "Uso", SHALL show nothing until an agent has a window at 80% or more, and then one warm line per agent with its name and its fullest window: "Claude 84% · hasta 17:50". A pane with no agent session SHALL show no limits in the panel.
 
-The values SHALL be shared by every session of an agent: a report with a later reset time SHALL replace the window, one with the same reset time (within 60 seconds) SHALL keep the higher percentage, and one with an earlier reset time SHALL be ignored. A window SHALL disappear when its reset time passes. With no data, nothing SHALL be shown. A malformed line SHALL be ignored. The system SHALL make no network request for this.
+The values SHALL be shared by every session of an agent: a report with a later reset time SHALL replace the window, one with the same reset time (within 60 seconds) SHALL keep the higher percentage, and one with an earlier reset time SHALL be ignored. A window SHALL disappear when its reset time passes. On launch, the system SHALL start from the last values saved with the session, until a report updates them. With no data, nothing SHALL be shown. A malformed line SHALL be ignored. The system SHALL make no network request for this.
 
 #### Scenario: Normal use
 - **WHEN** a session reports 62% of the 5-hour window and 40% of the 7-day one
@@ -46,6 +46,10 @@ The values SHALL be shared by every session of an agent: a report with a later r
 #### Scenario: Window reset
 - **WHEN** the reset time of the 5-hour window passes and no session has reported since
 - **THEN** only the 7-day window is shown
+
+#### Scenario: Relaunch
+- **WHEN** Cardumen quits at 37% of the 7-day window, and is opened again before its reset
+- **THEN** a pane where Claude Code opens shows "Límite 7 d 37%" without waiting for its first report with limits
 
 #### Scenario: API key
 - **WHEN** the sessions use an API key, with no `rate_limits` in the JSON
