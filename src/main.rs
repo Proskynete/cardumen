@@ -64,6 +64,8 @@ const PLUS_W: f32 = 28.0;
 /// Inner padding of each pane.
 const PAD: f32 = 8.0;
 const DIVIDER: f32 = 8.0;
+/// Smallest pane a divider can be dragged to, in points.
+const MIN_PANE: (f32, f32) = (160.0, 90.0);
 const GUTTER_W: f32 = 8.0;
 const HEADER_H: f32 = 28.0;
 
@@ -379,6 +381,7 @@ struct State {
     /// Last click on the panel's title, to tell a double click.
     last_title_click: Option<Instant>,
     dragging_tab: Option<TabDrag>,
+    dragging_divider: Option<DividerDrag>,
     /// Drawn x of each tab (by tab id), eased towards its slot every frame.
     tab_x: HashMap<u64, f32>,
     animating: bool,
@@ -424,7 +427,7 @@ struct State {
     /// The dashboard's date range, kept across openings.
     prs_range: prs::Range,
     /// Hand cursor shown: the mouse is over a clickable link.
-    pointer: bool,
+    pointer: CursorIcon,
     /// Image under the mouse while Cmd is held.
     preview: Option<Preview>,
     /// The Option key configured as Meta is held.
@@ -453,6 +456,15 @@ struct State {
     /// Panes last reported on screen to the context worker.
     visible_sent: Vec<PaneId>,
     save_at: Option<Instant>,
+}
+
+struct DividerDrag {
+    /// The tab's id and the divider's index in its layout.
+    tab: u64,
+    index: usize,
+    dir: Dir,
+    /// Pointer minus the divider's start at press time, so it doesn't jump.
+    grab: f32,
 }
 
 struct TabDrag {
@@ -518,7 +530,7 @@ impl State {
         (r.x + PAD * s, r.y + HEADER_H * s)
     }
 
-    fn tab_layout(&self, tab: usize) -> (Vec<(PaneId, Rect)>, Vec<Rect>) {
+    fn tab_layout(&self, tab: usize) -> layout::Layout {
         let (mut panes, mut dividers) = (vec![], vec![]);
         self.tabs.list[tab].root.layout(self.content_rect(), DIVIDER * self.scale(), &mut panes, &mut dividers);
         (panes, dividers)
@@ -537,10 +549,15 @@ impl State {
         for t in 0..self.tabs.list.len() {
             for (id, rect) in self.tab_layout(t).0 {
                 let size = self.grid_size(rect);
+                let old = self.panes.get(&id).map(|p| (p.rect, self.grid_size(p.rect)));
                 if let Some(p) = self.panes.get_mut(&id)
-                    && p.rect != rect {
+                    && let Some((old, was)) = old
+                    && old != rect {
                         p.rect = rect;
-                        p.session.resize(size);
+                        // A dragged divider moves by pixels; programs only care about whole cells.
+                        if old == Rect::default() || (was.num_cols, was.num_lines) != (size.num_cols, size.num_lines) {
+                            p.session.resize(size);
+                        }
                     }
             }
         }
@@ -3294,6 +3311,15 @@ impl State {
         self.tab_layout(self.tabs.active).0.into_iter().find(|(_, r)| r.contains(x, y)).map(|(id, _)| id)
     }
 
+    /// The gap between panes under a point: its index in the layout, direction and rect.
+    fn divider_at(&self, x: f32, y: f32) -> Option<(usize, Dir, Rect)> {
+        if self.overlay() || self.usage_open || self.switcher.is_some() {
+            return None;
+        }
+        let gaps = self.tab_layout(self.tabs.active).1;
+        gaps.into_iter().enumerate().find(|(_, (_, r))| r.contains(x, y)).map(|(i, (dir, r))| (i, dir, r))
+    }
+
     /// Grid point under the mouse inside `id` (line adjusted for scrollback).
     fn point_in(&self, id: PaneId) -> (Point, Side, usize, usize) {
         let pane = &self.panes[&id];
@@ -3308,7 +3334,8 @@ impl State {
         (Point::new(Line(line as i32 - offset), Column(col)), side, col, line)
     }
 
-    /// Hand cursor over panel links, and over terminal URLs while Cmd is held.
+    /// Hand cursor over panel links, and over terminal URLs while Cmd is held; resize arrows
+    /// over the gap between panes.
     fn update_pointer(&mut self) {
         let (x, y) = (self.mouse.x as f32, self.mouse.y as f32);
         let cmd_pane = (self.mods.super_key() && !self.overlay() && !self.usage_open).then(|| self.pane_at(x, y)).flatten();
@@ -3317,9 +3344,16 @@ impl State {
         let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some_and(|(p, _)| !links::is_image(&p)));
         let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::Compact(_) | UiHit::SendCi(_) | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
         self.hover_image(image);
-        if over_link != self.pointer {
-            self.pointer = over_link;
-            self.window.set_cursor(if over_link { CursorIcon::Pointer } else { CursorIcon::Default });
+        let divider = self.dragging_divider.as_ref().map(|d| d.dir).or_else(|| self.divider_at(x, y).map(|d| d.1));
+        let icon = match divider {
+            Some(Dir::Right) => CursorIcon::ColResize,
+            Some(Dir::Down) => CursorIcon::RowResize,
+            None if over_link => CursorIcon::Pointer,
+            None => CursorIcon::Default,
+        };
+        if icon != self.pointer {
+            self.pointer = icon;
+            self.window.set_cursor(icon);
         }
     }
 
@@ -3945,6 +3979,7 @@ impl ApplicationHandler<UserEvent> for App {
             last_tab_click: None,
             last_title_click: None,
             dragging_tab: None,
+            dragging_divider: None,
             tab_x: HashMap::new(),
             animating: false,
             occluded: false,
@@ -3976,7 +4011,7 @@ impl ApplicationHandler<UserEvent> for App {
             comments: HashMap::new(),
             prs_cache: None,
             prs_range: prs::Range::default(),
-            pointer: false,
+            pointer: CursorIcon::Default,
             preview: None,
             meta_alt: false,
             search: None,
@@ -4476,6 +4511,16 @@ impl ApplicationHandler<UserEvent> for App {
                     st.footer_hover = in_footer;
                     st.window.request_redraw();
                 }
+                if let Some(d) = &st.dragging_divider {
+                    let at = if d.dir == Dir::Right { x } else { y };
+                    let (to, index) = (at - d.grab, d.index);
+                    if d.tab == st.tabs.active().id {
+                        let area = st.content_rect();
+                        st.tabs.active_mut().root.move_divider(area, DIVIDER * s, index, to, (MIN_PANE.0 * s, MIN_PANE.1 * s));
+                        st.relayout();
+                    }
+                    return;
+                }
                 let tabs_x = st.tabs_x();
                 if let Some(drag) = st.dragging_tab.as_mut() {
                     if !drag.moving && (x - drag.press_x).abs() > 4.0 * s {
@@ -4512,6 +4557,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 let (x, y) = (st.mouse.x as f32, st.mouse.y as f32);
+                if !pressed && button == MouseButton::Left && st.dragging_divider.take().is_some() {
+                    st.update_pointer();
+                    return;
+                }
                 if pressed && st.switcher.is_some() {
                     // A row opens its tab; anywhere else closes the switcher.
                     match st.switcher.as_ref().and_then(|sw| sw.rows.iter().position(|r| r.contains(x, y))) {
@@ -4640,6 +4689,14 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 if st.usage_open || (pressed && st.overlay() && st.content_rect().contains(x, y)) {
+                    return;
+                }
+                if pressed && button == MouseButton::Left
+                    && let Some((index, dir, r)) = st.divider_at(x, y)
+                {
+                    st.commit_rename();
+                    let grab = if dir == Dir::Right { x - r.x } else { y - r.y };
+                    st.dragging_divider = Some(DividerDrag { tab: st.tabs.active().id, index, dir, grab });
                     return;
                 }
                 if pressed && button == MouseButton::Left && x < st.sidebar_w() {

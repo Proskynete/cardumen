@@ -34,22 +34,32 @@ impl Rect {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Node {
     Leaf(PaneId),
-    Split { dir: Dir, children: Vec<Node> },
+    /// `weights` has one positive number per child: its share of the space, over their sum.
+    Split { dir: Dir, children: Vec<Node>, weights: Vec<f32> },
 }
 
+/// Pane rects, and the gaps between them with the direction of their split.
+pub type Layout = (Vec<(PaneId, Rect)>, Vec<(Dir, Rect)>);
+
 impl Node {
-    /// Split `target`, putting `new` after it. Same-direction splits add a sibling,
-    /// so repeated Cmd+D gives even columns instead of halving the last one.
+    /// A split whose children share the space evenly.
+    pub fn even(dir: Dir, children: Vec<Node>) -> Self {
+        Node::Split { dir, weights: vec![1.0; children.len()], children }
+    }
+
+    /// Split `target`, putting `new` after it. Same-direction splits add a sibling with an
+    /// average share, so repeated Cmd+D gives even columns instead of halving the last one.
     pub fn split(&mut self, target: PaneId, new: PaneId, dir: Dir) -> bool {
         match self {
             Node::Leaf(id) if *id == target => {
-                *self = Node::Split { dir, children: vec![Node::Leaf(target), Node::Leaf(new)] };
+                *self = Node::even(dir, vec![Node::Leaf(target), Node::Leaf(new)]);
                 true
             }
             Node::Leaf(_) => false,
-            Node::Split { dir: d, children } => {
+            Node::Split { dir: d, children, weights } => {
                 if *d == dir
                     && let Some(i) = children.iter().position(|c| *c == Node::Leaf(target)) {
+                        weights.insert(i + 1, weights.iter().sum::<f32>() / weights.len() as f32);
                         children.insert(i + 1, Node::Leaf(new));
                         return true;
                     }
@@ -61,9 +71,10 @@ impl Node {
     /// Remove a leaf; a split left with one child collapses into it.
     /// Removing the root leaf is the caller's job (the tab closes).
     pub fn remove(&mut self, target: PaneId) -> bool {
-        let Node::Split { children, .. } = self else { return false };
+        let Node::Split { children, weights, .. } = self else { return false };
         if let Some(i) = children.iter().position(|c| *c == Node::Leaf(target)) {
             children.remove(i);
+            weights.remove(i);
         } else if !children.iter_mut().any(|c| c.remove(target)) {
             return false;
         }
@@ -84,31 +95,92 @@ impl Node {
         self.leaves().contains(&id)
     }
 
-    /// Even split of `r` among children, with `divider` px between them, on whole pixels.
+    /// Divide `r` among children by weight, with `divider` px between them, on whole pixels.
     /// Pushes pane rects into `panes` and divider rects into `dividers`.
-    pub fn layout(&self, r: Rect, divider: f32, panes: &mut Vec<(PaneId, Rect)>, dividers: &mut Vec<Rect>) {
-        let (dir, children) = match self {
+    pub fn layout(&self, r: Rect, divider: f32, panes: &mut Vec<(PaneId, Rect)>, dividers: &mut Vec<(Dir, Rect)>) {
+        let (dir, children, weights) = match self {
             Node::Leaf(id) => return panes.push((*id, r)),
-            Node::Split { dir, children } => (*dir, children),
+            Node::Split { dir, children, weights } => (*dir, children, weights),
         };
-        let n = children.len() as f32;
-        let (start, len) = if dir == Dir::Right { (r.x, r.w) } else { (r.y, r.h) };
-        let space = len - divider * (n - 1.0);
-        for (i, child) in children.iter().enumerate() {
-            let i = i as f32;
-            let a = (start + i * (space / n + divider)).round();
-            let b = (start + i * divider + (i + 1.0) * space / n).round();
-            let cr = if dir == Dir::Right { Rect { x: a, w: b - a, ..r } } else { Rect { y: a, h: b - a, ..r } };
-            if i > 0.0 {
-                dividers.push(if dir == Dir::Right {
-                    Rect { x: a - divider, w: divider, ..r }
-                } else {
-                    Rect { y: a - divider, h: divider, ..r }
-                });
+        for (i, (child, cr)) in children.iter().zip(child_rects(r, dir, weights, divider)).enumerate() {
+            if i > 0 {
+                let d = if dir == Dir::Right { Rect { x: cr.x - divider, w: divider, ..r } } else { Rect { y: cr.y - divider, h: divider, ..r } };
+                dividers.push((dir, d));
             }
             child.layout(cr, divider, panes, dividers);
         }
     }
+
+    /// Move divider `k` (its index in what `layout` pushes for `r`) so it starts at `to`,
+    /// leaving every pane at least `min` wide and high. Only its two neighbours change.
+    pub fn move_divider(&mut self, r: Rect, divider: f32, mut k: usize, to: f32, min: (f32, f32)) {
+        let Node::Split { dir, children, weights } = self else { return };
+        let rects = child_rects(r, *dir, weights, divider);
+        for (i, cr) in rects.iter().enumerate() {
+            if i > 0 {
+                if k == 0 {
+                    let (before, side) = (rects[i - 1], *dir == Dir::Right);
+                    let (start, end) = if side { (before.x, cr.x + cr.w) } else { (before.y, cr.y + cr.h) };
+                    let space = end - start - divider;
+                    let (low, high) = (children[i - 1].min_len(*dir, divider, min), space - children[i].min_len(*dir, divider, min));
+                    if low <= high {
+                        let share = (to - start).clamp(low, high) / space;
+                        let both = weights[i - 1] + weights[i];
+                        weights[i - 1] = both * share;
+                        weights[i] = both * (1.0 - share);
+                    }
+                    return;
+                }
+                k -= 1;
+            }
+            let inside = children[i].dividers();
+            if k < inside {
+                return children[i].move_divider(*cr, divider, k, to, min);
+            }
+            k -= inside;
+        }
+    }
+
+    fn dividers(&self) -> usize {
+        match self {
+            Node::Leaf(_) => 0,
+            Node::Split { children, .. } => children.len() - 1 + children.iter().map(Node::dividers).sum::<usize>(),
+        }
+    }
+
+    /// The length along `dir` that leaves each pane inside at least `min` with its share.
+    fn min_len(&self, dir: Dir, divider: f32, min: (f32, f32)) -> f32 {
+        match self {
+            Node::Leaf(_) => if dir == Dir::Right { min.0 } else { min.1 },
+            Node::Split { dir: d, children, weights } => {
+                let lens = children.iter().map(|c| c.min_len(dir, divider, min));
+                if *d != dir {
+                    return lens.fold(0.0, f32::max);
+                }
+                let total: f32 = weights.iter().sum();
+                lens.zip(weights).map(|(l, w)| l * total / w).fold(0.0, f32::max) + divider * (children.len() - 1) as f32
+            }
+        }
+    }
+}
+
+/// Where each child of a split of `r` goes.
+fn child_rects(r: Rect, dir: Dir, weights: &[f32], divider: f32) -> Vec<Rect> {
+    let (start, len) = if dir == Dir::Right { (r.x, r.w) } else { (r.y, r.h) };
+    let space = len - divider * (weights.len() as f32 - 1.0);
+    let total: f32 = weights.iter().sum();
+    let (mut at, mut sum) = (start.round(), 0.0);
+    weights
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            sum += w;
+            let end = (start + i as f32 * divider + space * sum / total).round();
+            let cr = if dir == Dir::Right { Rect { x: at, w: end - at, ..r } } else { Rect { y: at, h: end - at, ..r } };
+            at = end + divider;
+            cr
+        })
+        .collect()
 }
 
 /// Nearest pane in `arrow` direction that overlaps `from` on the other axis.
@@ -220,7 +292,7 @@ mod tests {
 
     const R: Rect = Rect { x: 0.0, y: 0.0, w: 101.0, h: 50.0 };
 
-    fn lay(n: &Node) -> (Vec<(PaneId, Rect)>, Vec<Rect>) {
+    fn lay(n: &Node) -> Layout {
         let (mut p, mut d) = (vec![], vec![]);
         n.layout(R, 1.0, &mut p, &mut d);
         (p, d)
@@ -257,10 +329,47 @@ mod tests {
         n.split(1, 2, Dir::Right);
         n.split(2, 3, Dir::Down);
         assert!(n.remove(3));
-        assert_eq!(n, Node::Split { dir: Dir::Right, children: vec![Node::Leaf(1), Node::Leaf(2)] });
+        assert_eq!(n, Node::even(Dir::Right, vec![Node::Leaf(1), Node::Leaf(2)]));
         assert!(n.remove(1));
         assert_eq!(n, Node::Leaf(2));
         assert!(!n.remove(2));
+    }
+
+    #[test]
+    fn move_divider_changes_only_its_neighbours() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Right);
+        n.split(2, 3, Dir::Right);
+        n.split(2, 4, Dir::Down); // dividers: 1|2, 2/4, 2|3
+        let (before, d) = lay(&n);
+        assert_eq!(d.iter().map(|d| d.0).collect::<Vec<_>>(), [Dir::Right, Dir::Down, Dir::Right]);
+        n.move_divider(R, 1.0, 0, 20.0, (5.0, 5.0));
+        let (after, d) = lay(&n);
+        assert_eq!(d[0].1.x, 20.0);
+        assert_eq!(after[3], before[3], "the far pane stays");
+        n.move_divider(R, 1.0, 1, 10.0, (5.0, 5.0));
+        let (p, d) = lay(&n);
+        assert_eq!((d[1].1.y, p[1].1.h, p[2].1.h), (10.0, 10.0, 39.0));
+        // Past the edge it stops at the minimum, and an unknown divider does nothing.
+        n.move_divider(R, 1.0, 2, 500.0, (5.0, 5.0));
+        assert_eq!(lay(&n).0[3].1.w, 5.0);
+        let same = n.clone();
+        n.move_divider(R, 1.0, 3, 50.0, (5.0, 5.0));
+        n.move_divider(R, 1.0, 0, 50.0, (60.0, 5.0)); // no room for two minimums
+        assert_eq!(n, same);
+    }
+
+    #[test]
+    fn shares_follow_their_panes() {
+        let mut n = Node::Leaf(1);
+        n.split(1, 2, Dir::Right);
+        n.move_divider(R, 1.0, 0, 25.0, (5.0, 5.0));
+        // A new sibling gets an average share; the others keep their proportion.
+        n.split(2, 3, Dir::Right);
+        let w: Vec<f32> = lay(&n).0.iter().map(|(_, r)| r.w).collect();
+        assert!((w[1] / w[0] - 3.0).abs() < 0.2 && (w[2] - 33.0).abs() <= 1.0, "{w:?}");
+        n.remove(3);
+        assert_eq!(lay(&n).1[0].1.x, 25.0);
     }
 
     #[test]

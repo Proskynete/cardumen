@@ -4,7 +4,7 @@
 Reopen Cardumen where it was left: tabs, names, panes and folders.
 ## Requirements
 ### Requirement: Save the session
-The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions, each pane's working directory, the active tab, the focused pane of each tab, whether the sidebar and the Resumen panel are visible, and the last limits reported for each agent's plan. For a pane with an open Claude Code session it SHALL also save the path of its transcript and whether the last permission mode reported was `bypassPermissions`; both SHALL be dropped when that session ends. A conversation offered on launch and not resumed SHALL stay saved for that pane until another session starts there. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback, window geometry and the text of conversations SHALL NOT be saved.
+The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions and the share of each pane, each pane's working directory, the active tab, the focused pane of each tab, whether the sidebar and the Resumen panel are visible, and the last limits reported for each agent's plan. For a pane with an open Claude Code session it SHALL also save the path of its transcript and whether the last permission mode reported was `bypassPermissions`; both SHALL be dropped when that session ends. A conversation offered on launch and not resumed SHALL stay saved for that pane until another session starts there. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback, window geometry and the text of conversations SHALL NOT be saved.
 
 #### Scenario: Save after a split
 - **WHEN** the user splits a pane with Cmd+D
@@ -30,7 +30,7 @@ When the last tab closes and the application quits because nothing is left, the 
 - **THEN** Cardumen quits and `session.json` no longer exists
 
 ### Requirement: Restore the session on launch
-On launch, when `session.json` is valid, the system SHALL recreate its tabs in order with their names, split trees, active tab, focused panes, and sidebar and panel visibility. Each pane SHALL start a new login shell in its saved directory, or in `$HOME` when that directory no longer exists. Only the first pane of the first tab SHALL show the welcome banner.
+On launch, when `session.json` is valid, the system SHALL recreate its tabs in order with their names, split trees and shares (an even split when the shares are missing or not valid), active tab, focused panes, and sidebar and panel visibility. Each pane SHALL start a new login shell in its saved directory, or in `$HOME` when that directory no longer exists. Only the first pane of the first tab SHALL show the welcome banner.
 
 #### Scenario: Two tabs with a split
 - **WHEN** Cardumen quit with tab "api" (two panes side by side, the right one focused) and tab "web" active, and the sidebar hidden
