@@ -654,6 +654,9 @@ pub enum Request {
     Refresh(PaneId),
     /// Panes on screen (the active tab); only these are polled.
     Visible(Vec<PaneId>),
+    /// The window got the focus back, maybe from merging a PR in the browser: look up the
+    /// PRs of the panes on screen now.
+    Focused,
     /// Read Claude's last message and model from this transcript.
     Transcript(PaneId, PathBuf),
 }
@@ -674,6 +677,8 @@ struct RepoState {
 
 const GIT_EVERY: Duration = Duration::from_secs(5);
 const PR_EVERY: Duration = Duration::from_secs(120);
+/// Coming back to the window looks up PRs again if the last lookup is older than this.
+const FOCUS_EVERY: Duration = Duration::from_secs(5);
 
 /// Start the worker; `send` delivers updates to the UI (returns false to stop).
 pub fn spawn(send: impl Fn(Update) -> bool + Send + 'static, cwd_of: fn(u32) -> Option<PathBuf>) -> Sender<Request> {
@@ -703,6 +708,7 @@ fn worker(
     let mut follow: HashMap<PaneId, Instant> = HashMap::new();
     let mut sums: HashMap<PathBuf, OutputSum> = HashMap::new();
     loop {
+        let mut focused = false;
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Request::Panes(p)) => panes = p,
             Ok(Request::Refresh(id)) => {
@@ -710,6 +716,7 @@ fn worker(
                 follow.insert(id, Instant::now() + pr_every);
             }
             Ok(Request::Visible(v)) => visible = v,
+            Ok(Request::Focused) => focused = true,
             Ok(Request::Transcript(id, path)) => {
                 let mut t = transcript_tail(&path);
                 t.generated = sums.entry(path.clone()).or_default().update(&path);
@@ -765,7 +772,7 @@ fn worker(
             let git_due = live && st.git_at.is_none_or(|t| t.elapsed() >= GIT_EVERY);
             let branch_now = branch(&repo);
             let pr_due = forced
-                || st.pr_at.as_ref().is_none_or(|(t, b)| t.elapsed() >= pr_every || *b != branch_now);
+                || st.pr_at.as_ref().is_none_or(|(t, b)| t.elapsed() >= pr_every || live && focused && t.elapsed() >= FOCUS_EVERY || *b != branch_now);
             if !forced && !git_due && !pr_due {
                 continue;
             }
@@ -921,6 +928,30 @@ mod tests {
         assert!(looked.recv_timeout(Duration::from_millis(2500)).is_err());
         let last = out.try_iter().filter_map(|u| if let Update::Context(1, c) = u { c } else { None }).last().unwrap();
         assert!(matches!(last.pr, PrInfo::Found(pr) if pr.ci == Some(Ci::Failed)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn focus_looks_up_prs_at_most_every_few_seconds() {
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let root = ROOT.get_or_init(|| std::env::temp_dir().join(format!("cardumen-focus-{}", std::process::id())));
+        std::fs::create_dir_all(root).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success());
+        let (looked_tx, looked) = channel();
+        let (tx, rx) = channel();
+        let lookup = move |_: &Path, _: Option<Provider>| {
+            looked_tx.send(()).unwrap();
+            (PrInfo::None, OpenPrs::default())
+        };
+        std::thread::spawn(move || worker(rx, |_| true, |_| ROOT.get().cloned(), lookup, PR_EVERY));
+        tx.send(Request::Panes(vec![(1, 0)])).unwrap();
+        tx.send(Request::Visible(vec![1])).unwrap();
+        assert!(looked.recv_timeout(Duration::from_secs(5)).is_ok());
+        // Just looked up: switching windows back and forth does not repeat it.
+        tx.send(Request::Focused).unwrap();
+        assert!(looked.recv_timeout(FOCUS_EVERY).is_err());
+        tx.send(Request::Focused).unwrap();
+        assert!(looked.recv_timeout(Duration::from_secs(5)).is_ok());
         std::fs::remove_dir_all(root).unwrap();
     }
 
