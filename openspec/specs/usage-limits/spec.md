@@ -23,19 +23,25 @@ Show how much of the Claude plan's 5-hour and 7-day limits is used, live, withou
 - **THEN** nothing is sent and the previous status line works as before
 
 ### Requirement: Show the limits
-The bottom of the sidebar, above "Uso", SHALL show the used percentage of the 5-hour and 7-day windows: "5 h 62% · 7 d 40%", on one line, or on a line each when one of them shows its reset. A window at 80% or more SHALL be warm, with its reset in local time: "5 h 84% · hasta 17:50", or the weekday and the time when it is not today. The values SHALL be shared by every session: a report with a later reset time SHALL replace the window, one with the same reset time (within 60 seconds) SHALL keep the higher percentage, and one with an earlier reset time SHALL be ignored. A window SHALL disappear when its reset time passes. With no data, nothing SHALL be shown. A malformed line SHALL be ignored. The system SHALL make no network request for this.
+The **Resumen** panel SHALL show, under the context of the focused pane's agent, one row per window of its plan: "Límite 5 h", the used percentage and a thin bar. Claude Code is the only agent for now, with its 5-hour and 7-day windows. A window at 80% or more SHALL be warm, with its reset in local time: "84% · hasta 17:50", or the weekday and the time when it is not today. The bottom of the sidebar, above "Uso", SHALL show nothing until an agent has a window at 80% or more, and then one warm line per agent with its name and its fullest window: "Claude 84% · hasta 17:50". A pane with no agent session SHALL show no limits in the panel.
+
+The values SHALL be shared by every session of an agent: a report with a later reset time SHALL replace the window, one with the same reset time (within 60 seconds) SHALL keep the higher percentage, and one with an earlier reset time SHALL be ignored. A window SHALL disappear when its reset time passes. With no data, nothing SHALL be shown. A malformed line SHALL be ignored. The system SHALL make no network request for this.
 
 #### Scenario: Normal use
 - **WHEN** a session reports 62% of the 5-hour window and 40% of the 7-day one
-- **THEN** the sidebar shows "5 h 62% · 7 d 40%"
+- **THEN** the panel of a Claude pane shows "Límite 5 h 62%" and "Límite 7 d 40%", and the sidebar shows no limits
 
 #### Scenario: Near the limit
 - **WHEN** the 5-hour window reaches 84% and resets today at 17:50
-- **THEN** the sidebar shows "5 h 84% · hasta 17:50" in warm
+- **THEN** the panel shows "84% · hasta 17:50" in warm, and the sidebar "Claude 84% · hasta 17:50"
+
+#### Scenario: Both windows near the limit
+- **WHEN** the 5-hour window is at 84% and the 7-day one at 91%
+- **THEN** the sidebar shows one line for Claude, with the 91% and its reset
 
 #### Scenario: Old value from an idle session
-- **WHEN** the sidebar shows 62% and an idle session reports 35% for the same reset time
-- **THEN** the sidebar still shows 62%
+- **WHEN** the panel shows 62% and an idle session reports 35% for the same reset time
+- **THEN** the panel still shows 62%
 
 #### Scenario: Window reset
 - **WHEN** the reset time of the 5-hour window passes and no session has reported since
@@ -43,5 +49,4 @@ The bottom of the sidebar, above "Uso", SHALL show the used percentage of the 5-
 
 #### Scenario: API key
 - **WHEN** the sessions use an API key, with no `rate_limits` in the JSON
-- **THEN** the sidebar shows no limits
-
+- **THEN** no limits are shown

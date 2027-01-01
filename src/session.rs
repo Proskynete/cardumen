@@ -20,7 +20,7 @@ pub enum UserEvent {
     Term(PaneId, Event),
     /// Claude Code state reported by a hook; `None` = session ended.
     Status(PaneId, Option<crate::status::Claude>, crate::status::Hook),
-    /// The Claude plan's limits, from a session's status line.
+    /// The limits of an agent's plan, as one of its sessions reports them.
     Limits(crate::limits::Limits),
     Context(crate::context::Update),
     Usage(crate::usage::Range, Box<crate::usage::Summary>),
