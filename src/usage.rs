@@ -523,11 +523,10 @@ pub fn compute(range: Range) -> Summary {
     let cache = cache_path();
     let mut store = cache.as_deref().and_then(load).unwrap_or_default();
     refresh(&mut store, &root);
-    if let Some(c) = cache.as_deref() {
-        if let Err(e) = save(&store, c) {
+    if let Some(c) = cache.as_deref()
+        && let Err(e) = save(&store, c) {
             eprintln!("cardumen: cannot write usage cache: {e}");
         }
-    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     summarize(&store, range, now, tz_offset())
 }
@@ -576,7 +575,7 @@ pub fn human(n: f64) -> String {
 /// "+387%" style change; `None` when there is nothing to compare.
 pub fn delta(k: &Kpi) -> Option<f64> {
     let prev = k.prev?;
-    (prev > 0.0).then(|| (k.value - prev) / prev * 100.0)
+    (prev > 0.0).then_some((k.value - prev) / prev * 100.0)
 }
 
 #[cfg(test)]

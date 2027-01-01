@@ -1,7 +1,7 @@
 # text-rendering Specification
 
 ## Purpose
-TBD - created by archiving change terminal-core. Update Purpose after archive.
+Draw the terminal grid on the GPU with Nerd Fonts, the Arrecife theme and crisp HiDPI text.
 ## Requirements
 ### Requirement: GPU grid rendering
 The system SHALL render the terminal grid on the GPU (wgpu, Metal backend), redrawing only when the terminal content, cursor blink, selection or window changes, and SHALL NOT redraw continuously while idle.

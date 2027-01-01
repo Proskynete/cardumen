@@ -25,6 +25,29 @@ pub struct Config {
     /// Which Option key sends Meta (ESC + key) for shell word motions; the
     /// other one still types the layout's characters (`@`, `[`, …).
     pub meta_option: MetaOption,
+    /// Context window to measure sessions against; unset = 200k, or 1M once past 200k.
+    pub context_window: Option<u64>,
+    pub notify: NotifyConfig,
+}
+
+/// Phone pushes through a Telegram bot; off while the bot and chat are unset.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NotifyConfig {
+    /// Telegram bot token from @BotFather (`123456:ABC…`).
+    pub telegram_token: Option<String>,
+    /// Telegram chat id the bot writes to (your user id, or a group's negative id).
+    pub telegram_chat: Option<String>,
+    /// Seconds a session must keep waiting before the push.
+    pub after: u64,
+    /// Also push when a turn ends.
+    pub done: bool,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self { telegram_token: None, telegram_chat: None, after: 60, done: false }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Default)]
@@ -38,7 +61,15 @@ pub enum MetaOption {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { font: FontConfig::default(), scrollback: 10_000, welcome: true, user_name: None, meta_option: MetaOption::None }
+        Self {
+            font: FontConfig::default(),
+            scrollback: 10_000,
+            welcome: true,
+            user_name: None,
+            meta_option: MetaOption::None,
+            context_window: None,
+            notify: NotifyConfig::default(),
+        }
     }
 }
 
@@ -88,6 +119,41 @@ mod tests {
     fn meta_option_sides() {
         assert_eq!(parse("meta_option = \"left\"").unwrap().meta_option, MetaOption::Left);
         assert!(parse("meta_option = \"both\"").is_err());
+    }
+
+    #[test]
+    fn notify_and_window() {
+        let c = parse("context_window = 1000000\n[notify]\ntelegram_chat = \"42\"\ndone = true").unwrap();
+        assert_eq!(c.context_window, Some(1_000_000));
+        assert_eq!(c.notify, NotifyConfig { telegram_chat: Some("42".into()), after: 60, done: true, ..NotifyConfig::default() });
+        assert_eq!(parse("").unwrap().notify.telegram_token, None);
+    }
+
+    /// `config.example.toml` documents every option and stays valid when uncommented.
+    #[test]
+    fn example_template_is_complete_and_valid() {
+        let template = include_str!("../config.example.toml");
+        // Uncomment "# key = value" lines; prose comments have no " = ".
+        let uncommented: String = template
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest) if rest.split_once(" = ").is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_')) => rest,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = parse(&uncommented).unwrap();
+        assert_eq!(c.notify.telegram_chat.as_deref(), Some("123456789"));
+        assert_eq!(c.context_window, Some(1_000_000));
+        // Every field must be in the template: add it there when adding it here.
+        let fields = ["scrollback", "welcome", "user_name", "meta_option", "context_window", "[font]", "family", "size", "[notify]", "telegram_token", "telegram_chat", "after", "done"];
+        for f in fields {
+            let key = if f.starts_with('[') { f.to_string() } else { format!("# {f} = ") };
+            assert!(template.contains(&key), "{f} missing from config.example.toml");
+        }
+        let Config { font: FontConfig { family: _, size: _ }, scrollback: _, welcome: _, user_name: _, meta_option: _, context_window: _, notify: NotifyConfig { telegram_token: _, telegram_chat: _, after: _, done: _ } } = Config::default();
+        // Everything commented out behaves like having no file.
+        assert_eq!(parse(template).unwrap(), Config::default());
     }
 
     #[test]

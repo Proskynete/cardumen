@@ -1,7 +1,7 @@
 # welcome-banner Specification
 
 ## Purpose
-TBD - created by archiving change terminal-core. Update Purpose after archive.
+Greet each new tab with Tiburoncín and a summary of the Mac's hardware and software.
 ## Requirements
 ### Requirement: Banner on session start
 When a session starts, the system SHALL write a welcome banner into the terminal before any shell output. The banner SHALL be part of the scrollback like normal output.

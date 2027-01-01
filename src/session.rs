@@ -20,6 +20,8 @@ pub enum UserEvent {
     Term(PaneId, Event),
     /// Claude Code state reported by a hook; `None` = session ended.
     Status(PaneId, Option<crate::status::Claude>, crate::status::Hook),
+    /// The Claude plan's limits, from a session's status line.
+    Limits(crate::limits::Limits),
     Context(crate::context::Update),
     Usage(crate::usage::Range, Box<crate::usage::Summary>),
     Diff(std::path::PathBuf, Box<crate::diff::Diff>),
@@ -27,6 +29,30 @@ pub enum UserEvent {
     Preview(std::path::PathBuf, Option<(u32, u32, Vec<u8>)>),
     /// `worktree::ensure` finished for this change: its directory, or git's error.
     Worktree(String, Result<std::path::PathBuf, String>),
+    /// Merged worktrees of this repository that can be removed.
+    Merged(std::path::PathBuf, Vec<crate::worktree::Merged>),
+    /// `worktree::remove` finished for this branch.
+    Cleaned(String, Result<(), String>),
+    /// The PR/MR dashboard's lists, for the focused directory they were loaded for.
+    Prs(Option<std::path::PathBuf>, crate::prs::Range, Box<crate::prs::Dashboard>),
+    /// A dashboard row stayed selected for a moment: fetch its details (by URL).
+    PrDetailDue(String),
+    /// A dashboard row's details, by URL.
+    PrDetail(String, Result<crate::prs::Detail, String>),
+    /// `worktree::ensure_remote` finished for this branch.
+    PrCheckout(String, Result<std::path::PathBuf, String>),
+    /// A pane's waiting/done state started at this instant has lasted `[notify] after`.
+    NotifyDue(crate::layout::PaneId, std::time::Instant),
+    /// The push for (pane, state) went out as this Telegram message id.
+    NotifySent(crate::layout::PaneId, std::time::Instant, i64),
+    /// A button or text from the Telegram chat.
+    NotifyReply(crate::notify::Incoming),
+    /// Type this text into the pane (after the Esc that rejected a request).
+    RemoteType(crate::layout::PaneId, String),
+    /// The prompt with a failed CI's log for this pane, or why there is none.
+    CiPrompt(PaneId, Result<String, String>),
+    /// A menu bar item was clicked (its `menu::Action` id).
+    Menu(String),
 }
 
 #[derive(Clone)]
@@ -179,6 +205,18 @@ pub fn in_foreground(pid: u32) -> bool {
         let n = libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
         n == size && info.pbi_pgid == info.e_tpgid
     }
+}
+
+/// Current directories of every process we can ask about.
+pub fn all_cwds() -> Vec<PathBuf> {
+    // Room for processes born meanwhile.
+    // SAFETY: with no buffer it only returns the number of processes.
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) }.max(0) as usize + 64;
+    let mut pids = vec![0i32; n];
+    // SAFETY: fills at most the given bytes of a buffer we own.
+    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (n * size_of::<i32>()) as i32) };
+    pids.truncate(got.max(0) as usize);
+    pids.into_iter().filter_map(|p| cwd_of(p as u32)).collect()
 }
 
 impl<L: EventListener> Drop for Session<L> {

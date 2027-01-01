@@ -1,6 +1,7 @@
 //! What survives a relaunch: tabs, names, split trees, directories, focus, and the
 //! sidebar/panel flags. Pure conversion to and from `Tabs`, plus atomic file I/O.
-//! Shells are not kept: each restored pane starts a new one.
+//! Shells are not kept: each restored pane starts a new one. A pane's Claude Code
+//! conversation is kept as a reference, to offer resuming it.
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,10 @@ pub struct Saved {
     pub active: usize,
     pub sidebar: bool,
     pub panel: bool,
+    /// Cell size (physical px) the grids were laid out with, so a relaunch can start
+    /// the shells before fonts load. Absent in files from older versions.
+    #[serde(default)]
+    pub cell: Option<[f32; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -31,8 +36,40 @@ pub struct SavedTab {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum SavedNode {
-    Pane { cwd: Option<String> },
+    Pane {
+        cwd: Option<String>,
+        /// Absent in files from older versions and in panes without Claude Code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude: Option<Conversation>,
+    },
     Split { dir: Dir, children: Vec<SavedNode> },
+}
+
+/// A Claude Code conversation that can be resumed.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Conversation {
+    /// Its file name is the session id.
+    pub transcript: PathBuf,
+    /// It ran in `bypassPermissions`, a mode Claude Code does not restore on resume.
+    pub bypass: bool,
+}
+
+impl Conversation {
+    /// The pane's conversation after a hook. The mode is kept while hooks do not report it
+    /// (SessionStart never does, not even when resuming).
+    pub fn follow(current: Option<Self>, transcript: Option<PathBuf>, bypass: Option<bool>) -> Option<Self> {
+        let Some(transcript) = transcript else { return current };
+        let was = current.is_some_and(|c| c.transcript == transcript && c.bypass);
+        Some(Self { transcript, bypass: bypass.unwrap_or(was) })
+    }
+
+    /// What to type in a shell to resume it; `None` unless the file is named after a UUID,
+    /// since this ends up at a prompt.
+    pub fn resume_command(&self) -> Option<String> {
+        let id = self.transcript.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+        let uuid = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() });
+        uuid.then(|| format!("claude --resume {id}{}", if self.bypass { " --dangerously-skip-permissions" } else { "" }))
+    }
 }
 
 /// `~/Library/Application Support/cardumen/session.json`, or `CARDUMEN_SESSION` when set
@@ -45,37 +82,50 @@ fn path_from(session: Option<std::ffi::OsString>, home: Option<std::ffi::OsStrin
     session.filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| home.map(|h| PathBuf::from(h).join("Library/Application Support/cardumen/session.json")))
 }
 
-pub fn capture(tabs: &Tabs, cwd: impl Fn(PaneId) -> Option<PathBuf>, sidebar: bool, panel: bool) -> Saved {
-    fn node(n: &Node, cwd: &dyn Fn(PaneId) -> Option<PathBuf>) -> SavedNode {
+pub fn capture(
+    tabs: &Tabs,
+    cwd: impl Fn(PaneId) -> Option<PathBuf>,
+    claude: impl Fn(PaneId) -> Option<Conversation>,
+    sidebar: bool,
+    panel: bool,
+) -> Saved {
+    fn node(n: &Node, pane: &dyn Fn(PaneId) -> SavedNode) -> SavedNode {
         match n {
-            Node::Leaf(id) => SavedNode::Pane { cwd: cwd(*id).map(|p| p.to_string_lossy().into_owned()) },
+            Node::Leaf(id) => pane(*id),
             Node::Split { dir, children } => {
-                SavedNode::Split { dir: *dir, children: children.iter().map(|c| node(c, cwd)).collect() }
+                SavedNode::Split { dir: *dir, children: children.iter().map(|c| node(c, pane)).collect() }
             }
         }
     }
+    let pane = |id| SavedNode::Pane { cwd: cwd(id).map(|p| p.to_string_lossy().into_owned()), claude: claude(id) };
     let tabs_out = tabs
         .list
         .iter()
         .map(|t| SavedTab {
             name: t.name.clone(),
             focused: t.root.leaves().iter().position(|&p| p == t.focused).unwrap_or(0),
-            root: node(&t.root, &cwd),
+            root: node(&t.root, &pane),
         })
         .collect();
-    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel }
+    Saved { version: VERSION, tabs: tabs_out, active: tabs.active, sidebar, panel, cell: None }
 }
+
+/// A restored pane: its id, start directory and conversation to offer.
+pub type RestoredPane = (PaneId, Option<PathBuf>, Option<Conversation>);
 
 /// Build tabs with fresh pane ids taken from `next_id` (pre-incremented, like
 /// `State::take_id`). Also returns each pane's start directory, in tab then leaf
-/// order; a directory that no longer exists becomes `home`. Out-of-range indices
-/// are clamped and empty splits dropped.
-pub fn rebuild(saved: &Saved, next_id: &mut PaneId, home: Option<&Path>) -> (Tabs, Vec<(PaneId, Option<PathBuf>)>) {
-    fn node(n: &SavedNode, next_id: &mut PaneId, home: Option<&Path>, panes: &mut Vec<(PaneId, Option<PathBuf>)>) -> Option<Node> {
+/// order; a directory that no longer exists becomes `home`. A conversation is dropped
+/// when that directory or its transcript is gone. Out-of-range indices are clamped and
+/// empty splits dropped.
+pub fn rebuild(saved: &Saved, next_id: &mut PaneId, home: Option<&Path>) -> (Tabs, Vec<RestoredPane>) {
+    fn node(n: &SavedNode, next_id: &mut PaneId, home: Option<&Path>, panes: &mut Vec<RestoredPane>) -> Option<Node> {
         match n {
-            SavedNode::Pane { cwd } => {
+            SavedNode::Pane { cwd, claude } => {
                 *next_id += 1;
-                panes.push((*next_id, resolve_dir(cwd.as_deref(), home)));
+                let in_place = cwd.as_ref().is_some_and(|d| Path::new(d).is_dir());
+                let claude = claude.clone().filter(|c| in_place && c.transcript.is_file());
+                panes.push((*next_id, resolve_dir(cwd.as_deref(), home), claude));
                 Some(Node::Leaf(*next_id))
             }
             SavedNode::Split { dir, children } => {
@@ -157,7 +207,7 @@ mod tests {
     fn round_trip() {
         let tmp = std::env::temp_dir();
         let cwd = |id: PaneId| Some(if id == 4 { tmp.clone() } else { PathBuf::from("/") });
-        let saved = capture(&sample(), cwd, false, true);
+        let saved = capture(&sample(), cwd, |_| None, false, true);
         let parsed = parse(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert_eq!(parsed, saved);
 
@@ -171,9 +221,9 @@ mod tests {
         assert_eq!(a.root.leaves(), [11, 12, 13]);
         assert_eq!(a.focused, 13);
         assert_eq!(a.id, 11);
-        assert_eq!(panes, [(11, Some("/".into())), (12, Some("/".into())), (13, Some("/".into())), (14, Some(tmp))]);
+        assert_eq!(panes, [(11, Some("/".into()), None), (12, Some("/".into()), None), (13, Some("/".into()), None), (14, Some(tmp), None)]);
         // Same shape, new ids: capturing again gives the same file.
-        let again = capture(&tabs, |id| panes.iter().find(|p| p.0 == id).and_then(|p| p.1.clone()), false, true);
+        let again = capture(&tabs, |id| panes.iter().find(|p| p.0 == id).and_then(|p| p.1.clone()), |_| None, false, true);
         assert_eq!(again, saved);
     }
 
@@ -182,9 +232,63 @@ mod tests {
         assert_eq!(parse("not json"), None);
         assert_eq!(parse(""), None);
         assert_eq!(parse(r#"{"version":1,"tabs":[],"active":0,"sidebar":true,"panel":true}"#), None);
-        let mut saved = capture(&sample(), |_| None, true, true);
+        let mut saved = capture(&sample(), |_| None, |_| None, true, true);
         saved.version = 99;
         assert_eq!(parse(&serde_json::to_string(&saved).unwrap()), None);
+    }
+
+    #[test]
+    fn file_without_cell_size_still_loads() {
+        let old = r#"{"version":1,"tabs":[{"root":{"pane":{"cwd":null}}}],"active":0,"sidebar":true,"panel":true}"#;
+        assert_eq!(parse(old).unwrap().cell, None);
+    }
+
+    const ID: &str = "51d16228-56fd-45dc-8020-79af85900a80";
+
+    #[test]
+    fn conversations_survive_and_are_checked() {
+        let dir = std::env::temp_dir().join(format!("cardumen-conversation-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{ID}.jsonl"));
+        std::fs::write(&file, "{}").unwrap();
+        let (open, gone) = (Conversation { transcript: file, bypass: true }, Conversation { transcript: dir.join("gone.jsonl"), bypass: false });
+        // 1 is fine, 2's transcript is gone, 3's directory is gone, 4 has no Claude.
+        let cwd = |id: PaneId| Some(if id == 3 { "/no/such/dir/cardumen".into() } else { PathBuf::from("/") });
+        let claude = |id: PaneId| match id {
+            1 | 3 => Some(open.clone()),
+            2 => Some(gone.clone()),
+            _ => None,
+        };
+        let saved = capture(&sample(), cwd, claude, true, true);
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(parse(&json).unwrap(), saved);
+        assert_eq!(json.matches("\"claude\"").count(), 3, "nothing written for a pane without Claude");
+        let (_, panes) = rebuild(&saved, &mut 0, None);
+        assert_eq!(panes.into_iter().map(|p| p.2).collect::<Vec<_>>(), [Some(open), None, None, None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_command_needs_a_uuid() {
+        let cmd = |name: &str, bypass| Conversation { transcript: Path::new("/p").join(name), bypass }.resume_command();
+        assert_eq!(cmd(&format!("{ID}.jsonl"), false), Some(format!("claude --resume {ID}")));
+        assert_eq!(cmd(&format!("{ID}.jsonl"), true), Some(format!("claude --resume {ID} --dangerously-skip-permissions")));
+        for bad in ["x; echo hola.jsonl", ID, "51d16228-56fd-45dc-8020-79af85900a8\n.jsonl", "51d1622856fd-45dc-8020-79af85900a80-.jsonl", ".jsonl"] {
+            assert_eq!(cmd(bad, false), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn follows_the_session_in_the_pane() {
+        let at = |t: &str, bypass| Some(Conversation { transcript: t.into(), bypass });
+        let follow = Conversation::follow;
+        // SessionStart brings no mode, the first prompt does.
+        assert_eq!(follow(None, Some("/a".into()), None), at("/a", false));
+        assert_eq!(follow(at("/a", false), Some("/a".into()), Some(true)), at("/a", true));
+        // Resumed: same file, mode still unknown.
+        assert_eq!(follow(at("/a", true), Some("/a".into()), None), at("/a", true));
+        assert_eq!(follow(at("/a", true), Some("/b".into()), None), at("/b", false));
+        assert_eq!(follow(at("/a", true), None, None), at("/a", true));
     }
 
     #[test]
@@ -197,7 +301,7 @@ mod tests {
 
     #[test]
     fn indices_are_clamped_and_empty_splits_dropped() {
-        let pane = || SavedNode::Pane { cwd: None };
+        let pane = || SavedNode::Pane { cwd: None, claude: None };
         let saved = Saved {
             version: VERSION,
             tabs: vec![
@@ -212,6 +316,7 @@ mod tests {
             active: 9,
             sidebar: true,
             panel: false,
+            cell: None,
         };
         let mut next = 0;
         let (tabs, panes) = rebuild(&saved, &mut next, None);
@@ -227,15 +332,16 @@ mod tests {
     fn store_and_load() {
         let dir = std::env::temp_dir().join(format!("cardumen-session-test-{}", std::process::id()));
         let file = dir.join("session.json");
-        let saved = capture(&sample(), |_| None, true, false);
+        let mut saved = capture(&sample(), |_| None, |_| None, true, false);
+        saved.cell = Some([9.0, 18.0]);
         store(&file, &saved).unwrap();
         assert_eq!(load(&file), Some(saved));
         assert!(!file.with_extension("json.tmp").exists());
         std::fs::write(&file, "{garbage").unwrap();
         assert_eq!(load(&file), None);
-        store(&file, &capture(&Tabs::default(), |_| None, true, true)).unwrap();
+        store(&file, &capture(&Tabs::default(), |_| None, |_| None, true, true)).unwrap();
         assert!(!file.exists());
-        store(&file, &capture(&Tabs::default(), |_| None, true, true)).unwrap(); // already gone: fine
+        store(&file, &capture(&Tabs::default(), |_| None, |_| None, true, true)).unwrap(); // already gone: fine
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

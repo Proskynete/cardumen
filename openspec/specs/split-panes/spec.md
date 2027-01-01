@@ -1,7 +1,7 @@
 # split-panes Specification
 
 ## Purpose
-TBD - created by archiving change tabs-and-splits. Update Purpose after archive.
+Work on several terminals in one tab by splitting it into nested panes.
 ## Requirements
 ### Requirement: Split
 Cmd+D SHALL split the focused pane into two side by side, and Cmd+Shift+D SHALL split it into two stacked. The new pane SHALL run a new login shell in the focused pane's working directory, without the welcome banner, and SHALL take focus. Splits SHALL nest, and siblings SHALL share space evenly.

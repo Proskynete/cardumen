@@ -1,7 +1,7 @@
 # claude-status Specification
 
 ## Purpose
-TBD - created by archiving change session-sidebar. Update Purpose after archive.
+Know what each Claude Code session is doing (working, waiting, done) from hooks that report to a local socket.
 ## Requirements
 ### Requirement: Status socket
 On startup Cardumen SHALL listen on a Unix socket at `$TMPDIR/cardumen-<pid>.sock` with mode `0600`, remove it on exit, and start every shell with `CARDUMEN_SOCKET` (that path) and `CARDUMEN_PANE` (the pane id). Each line received SHALL be `<pane id> <event>`; malformed lines and unknown panes SHALL be ignored.

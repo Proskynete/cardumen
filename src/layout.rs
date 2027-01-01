@@ -48,12 +48,11 @@ impl Node {
             }
             Node::Leaf(_) => false,
             Node::Split { dir: d, children } => {
-                if *d == dir {
-                    if let Some(i) = children.iter().position(|c| *c == Node::Leaf(target)) {
+                if *d == dir
+                    && let Some(i) = children.iter().position(|c| *c == Node::Leaf(target)) {
                         children.insert(i + 1, Node::Leaf(new));
                         return true;
                     }
-                }
                 children.iter_mut().any(|c| c.split(target, new, dir))
             }
         }
@@ -273,7 +272,7 @@ mod tests {
         assert_eq!(neighbour(&p, 2, Arrow::Left), Some(1));
         assert_eq!(neighbour(&p, 2, Arrow::Down), Some(3));
         assert_eq!(neighbour(&p, 3, Arrow::Up), Some(2));
-        assert_eq!(neighbour(&p, 1, Arrow::Right).is_some(), true);
+        assert!(neighbour(&p, 1, Arrow::Right).is_some());
         assert_eq!(neighbour(&p, 1, Arrow::Left), None);
     }
 

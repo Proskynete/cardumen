@@ -1,7 +1,7 @@
 # quick-switcher Specification
 
 ## Purpose
-TBD - created by archiving change quick-navigation. Update Purpose after archive.
+Jump to any tab by typing part of its name or project.
 ## Requirements
 ### Requirement: Quick switcher
 Cmd+P SHALL open a box over the panes with a text field and up to 8 tabs, each with its title, its project name and a warm dot when one of its panes is waiting. Typing SHALL filter and rank tabs by fuzzy match on title and project: the letters in order, ignoring case and accents, preferring consecutive letters and word starts. ↑/↓ SHALL move the selection, Enter SHALL open the selected tab and close the box, and Esc or a click outside SHALL close it. While it is open, keys SHALL not reach the pane.

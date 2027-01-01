@@ -33,6 +33,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppSleepDisabled</key><true/>
 </dict>
 </plist>
 PLIST
@@ -44,4 +45,16 @@ if [[ "${1:-}" == "--install" ]]; then
   rm -rf /Applications/Cardumen.app
   cp -R "$app" /Applications/Cardumen.app
   echo "installed /Applications/Cardumen.app"
+  # First install on this Mac: a config with every option commented out (never overwritten).
+  config="$HOME/.config/cardumen/config.toml"
+  mkdir -p "$(dirname "$config")"
+  if [[ ! -e "$config" ]]; then
+    cp config.example.toml "$config"
+    chmod 600 "$config"
+    echo "created $config (every option commented out)"
+  fi
+  # Every install, new or update: the full commented reference next to the config,
+  # so options added since the config was created are always documented there.
+  cp config.example.toml "$(dirname "$config")/config.example.toml"
+  echo "updated $(dirname "$config")/config.example.toml (all options, for reference)"
 fi

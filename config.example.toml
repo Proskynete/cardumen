@@ -1,0 +1,51 @@
+# Cardumen configuration: ~/.config/cardumen/config.toml
+#
+# Everything is optional. Each commented line shows the default value:
+# uncomment only what you want to change, then restart Cardumen.
+#
+# `scripts/bundle.sh --install` copies this file to ~/.config/cardumen/config.toml
+# when there is none yet, and never overwrites yours. Every install (new or an
+# update) also refreshes ~/.config/cardumen/config.example.toml, so the full list
+# of options, including new ones, is always next to your config.
+
+# Lines kept in each pane's scrollback.
+# scrollback = 10000
+
+# Tiburoncín and a summary of your Mac when a new tab opens.
+# welcome = true
+
+# Name shown in the welcome banner. Defaults to your full name in macOS.
+# user_name = "Your Name"
+
+# Which Option key acts as Meta (Option+b/f/d to move by words in the shell):
+# "none", "left" or "right". The other Option key keeps typing @, [, ~ and friends.
+# meta_option = "none"
+
+# Tokens each Claude Code session's context is measured against (panel and sidebar).
+# Unset: the model's window, or 400k for bigger ones, where Claude Code compacts by default.
+# Set it only if you changed Claude Code's auto-compact window (/autocompact).
+# context_window = 1000000
+
+[font]
+# Monospaced terminal font. Falls back to Menlo when it is not installed.
+# family = "FiraCode Nerd Font Mono"
+# Size in points (Cmd+= / Cmd+- change it while running; Cmd+0 goes back to this).
+# size = 14.0
+
+[notify]
+# Telegram push when a session waits for you. Off until both the token and the chat are set.
+# The message has the tab, the tool and Claude's description of the call (or its question and
+# options), never the command, plus Approve/Reject buttons. Replying "ok", "sí" or "yes" approves and "no" rejects; any
+# other text is typed to Claude in that tab. Only your chat is obeyed, replies are read for
+# 30 minutes after each push, and after you reply, pushes go out without the delay.
+#   1. In Telegram, talk to @BotFather, send /newbot and copy the token it gives you.
+#   2. Send any message to your new bot.
+#   3. Open https://api.telegram.org/bot<TOKEN>/getUpdates and copy "chat":{"id": ...}.
+# The token is a secret: never commit this file anywhere (chmod 600).
+# telegram_token = "123456789:AAE-your-token"
+# telegram_chat = "123456789"
+# Seconds a session must keep waiting before the push. It goes out when Cardumen is in the
+# background, or when it is in front but you touched nothing for that long.
+# after = 60
+# Also push when a session finishes its turn.
+# done = false

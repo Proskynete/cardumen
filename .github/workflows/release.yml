@@ -1,0 +1,42 @@
+name: "🏷️ Release"
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # release-please reads the conventional commits since the last tag and keeps a
+  # PR open with the version bump (Cargo.toml, Cargo.lock) and the CHANGELOG.
+  # While that PR stays open it updates itself on every merge to main; when it is
+  # merged, it cuts the tag and creates the GitHub release. Nothing is published:
+  # the app is installed from a checkout with scripts/bundle.sh --install.
+  #
+  # Nobody decides the version by hand: it is decided by the `feat:` and `fix:`
+  # PR titles, which land as squash commits and which lint-pr-title already
+  # forces to be written correctly.
+  #
+  # Known limit: a PR opened with GITHUB_TOKEN does not trigger CI on itself, so
+  # the release PR shows no checks. It only touches versions and the CHANGELOG.
+  release:
+    name: Prepare the version
+    runs-on: ubuntu-latest
+    # `issues: write` is what it needs to maintain its labels (`autorelease:
+    # pending`, `autorelease: tagged`), which are how it knows which release PR
+    # is still uncut.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: 🏷️ release-please
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
