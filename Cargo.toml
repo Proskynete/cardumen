@@ -1,6 +1,6 @@
 [package]
 name = "cardumen"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Terminal liviana para macOS para trabajar con varias sesiones de Claude Code en paralelo"
 repository = "https://github.com/Proskynete/cardumen"

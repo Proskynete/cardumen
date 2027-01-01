@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0](https://github.com/Proskynete/cardumen/compare/v0.7.0...v0.8.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **codex:** follow Codex sessions like Claude Code ones ([#82](https://github.com/Proskynete/cardumen/issues/82)) ([c0caeba](https://github.com/Proskynete/cardumen/commit/c0caeba5987b9aed2c056def5575715fa06c2bb2))
+* **gitlab:** send CI logs to the agent and offer merged worktrees ([#83](https://github.com/Proskynete/cardumen/issues/83)) ([1788d01](https://github.com/Proskynete/cardumen/commit/1788d01203f99cb866799e620a1849479c23ffd9))
+* **notify:** push when a plan limit reaches 80% ([#79](https://github.com/Proskynete/cardumen/issues/79)) ([534b05d](https://github.com/Proskynete/cardumen/commit/534b05dd5a35fec80a41401e746db0d1246e7fe7))
+* **panes:** drag the divider between panes ([#76](https://github.com/Proskynete/cardumen/issues/76)) ([c771126](https://github.com/Proskynete/cardumen/commit/c7711266dafe370b7d03baf95196a5979e80eed9))
+* **popup:** complete paths for ls, code and open ([#80](https://github.com/Proskynete/cardumen/issues/80)) ([f1441e9](https://github.com/Proskynete/cardumen/commit/f1441e97de15ef1ef75355d882f735ec2d76d99a))
+* **window:** reopen the window where it was ([#78](https://github.com/Proskynete/cardumen/issues/78)) ([6500684](https://github.com/Proskynete/cardumen/commit/650068445983c6959b7727414ad782b6ca280590))
+
+
+### 🔧 Mantenimiento
+
+* **agent:** separate the agent from its session's phase ([#81](https://github.com/Proskynete/cardumen/issues/81)) ([80d0044](https://github.com/Proskynete/cardumen/commit/80d0044667c895c8829f1eb4e0d2c4636c20eb62))
+
 ## [0.7.0](https://github.com/Proskynete/cardumen/compare/v0.6.0...v0.7.0) (2027-01-01)
 
 
