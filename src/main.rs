@@ -1,3 +1,4 @@
+mod ci;
 mod code;
 mod config;
 mod context;
@@ -157,6 +158,11 @@ struct Pane {
     /// The Claude Code conversation open here, or the one offered on launch and not resumed
     /// yet: what the next launch offers.
     conversation: Option<session_file::Conversation>,
+    /// Branch last seen and whether its CI had failed (see `context::ci_turned_red`).
+    ci: Option<(Option<String>, bool)>,
+    /// The log of its failed CI is being fetched for Claude, or why it was not sent.
+    ci_fetching: bool,
+    ci_notice: Option<String>,
     /// The user looked at this pane since Claude last finished or asked.
     seen: bool,
 }
@@ -206,6 +212,8 @@ enum UiHit {
     ClaudeMessage,
     /// The panel's "Compactar ahora": types `/compact` in the pane.
     Compact(PaneId),
+    /// The PR card's "Enviar a Claude": sends the failed CI's log to the pane's session.
+    SendCi(PaneId),
     /// The panel's "Ver los N abiertos": opens the PR dashboard on "Este repo".
     OpenPrs,
     /// A section tab of the PR dashboard.
@@ -520,7 +528,7 @@ impl State {
         };
         match session {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, conversation: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, conversation: None, ci: None, ci_fetching: false, ci_notice: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -730,9 +738,11 @@ impl State {
                     (_, Some(c)) => Some((c.step().label(), theme::MUTED)),
                     _ => None,
                 };
+                let mut ci_failed = false;
                 let mut meta = ctx.and_then(|c| c.branch.clone()).unwrap_or_else(|| folder_name(pane.and_then(|p| p.session.cwd())));
                 if let Some(context::PrInfo::Found(pr)) = ctx.map(|c| &c.pr) {
                     meta.push_str(&format!(" · {}", pr.number));
+                    ci_failed = pr.ci == Some(context::Ci::Failed);
                 }
                 let title = self.tabs.list[tab].name.clone().unwrap_or_else(|| self.pane_label(id));
 
@@ -752,7 +762,15 @@ impl State {
                 }
                 out.push(label(text_x, y + 22.0 * s, detail, Face::Sans, 12.0 * s, false, dot, text_w));
                 out.push(label(text_x, y + 40.0 * s, "\u{e0a0}".into(), Face::Mono, 11.0 * s, false, theme::MUTED, 14.0 * s));
-                out.push(label(text_x + 14.0 * s, y + 40.0 * s, meta, Face::Sans, 11.5 * s, false, theme::MUTED, text_w - 14.0 * s));
+                // The mark keeps its place: a long branch name is cut before it.
+                let (mark, mut meta_w) = ("✗ CI", text_w - 14.0 * s);
+                if ci_failed {
+                    let w = self.fonts.run(mark, Face::Sans, 11.5 * s, false).width + s;
+                    meta_w -= w + 6.0 * s;
+                    let dx = self.fonts.run(&meta, Face::Sans, 11.5 * s, false).width.min(meta_w) + 6.0 * s;
+                    out.push(label(text_x + 14.0 * s + dx, y + 40.0 * s, mark.into(), Face::Sans, 11.5 * s, false, WARM, w));
+                }
+                out.push(label(text_x + 14.0 * s, y + 40.0 * s, meta, Face::Sans, 11.5 * s, false, theme::MUTED, meta_w));
                 self.sidebar_hits.push((row, id));
                 y += 66.0 * s;
             }
@@ -835,6 +853,7 @@ impl State {
         let title = self.tabs.active().name.clone().unwrap_or_else(|| self.pane_label(id));
         let ctx = pane.ctx.clone();
         let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
+        let (ci_fetching, ci_notice) = (pane.ci_fetching, pane.ci_notice.clone());
         let (context_use, generated) = (pane.context_use(self.config.context_window), pane.generated);
 
         let mut y = BAR_H * s;
@@ -1045,7 +1064,17 @@ impl State {
                 context::PrState::Merged => MERGED,
                 context::PrState::Closed => ERROR,
             };
-            let card_h = 20.0 * s + 24.0 * s + line_h;
+            // Below the branch PR's title, when its CI failed: why it was not sent, and the link.
+            let mut ci_lines: Vec<(String, Rgb, bool)> = vec![];
+            if is_mine(pr) && !pr.failed.is_empty() {
+                ci_lines.extend(ci_notice.clone().map(|n| (n, WARM, false)));
+                if ci_fetching {
+                    ci_lines.push(("Buscando el log…".into(), theme::MUTED, false));
+                } else if claude.is_some() {
+                    ci_lines.push(("Enviar a Claude ›".into(), theme::ACCENT, true));
+                }
+            }
+            let card_h = 20.0 * s + 24.0 * s + line_h + 20.0 * s * ci_lines.len() as f32;
             out.push(Chrome::Round { rect: Rect { x: left, y, w: tw, h: card_h }, radius: 12.0 * s, color: CARD });
             let mut pw = self.pill(out, left + 12.0 * s, y + 10.0 * s, &format!("{} {}", pr.number, pr.state.label()), color, CARD);
             if let Some(ci) = pr.ci {
@@ -1058,6 +1087,15 @@ impl State {
             }
             if is_mine(pr) {
                 out.push(label(left + 20.0 * s + pw, y + 13.0 * s, "esta rama".into(), Face::Sans, 11.0 * s, false, theme::MUTED, tw - pw - 32.0 * s));
+            }
+            for (i, (text, color, sends)) in ci_lines.into_iter().enumerate() {
+                let ly = y + 56.0 * s + 20.0 * s * i as f32;
+                if sends {
+                    let w = self.fonts.run(&text, Face::Sans, 11.5 * s, false).width;
+                    // Before the card's own link, which covers it.
+                    self.ui_hits.push((Rect { x: left + 12.0 * s, y: ly, w, h: 18.0 * s }, UiHit::SendCi(id)));
+                }
+                out.push(label(left + 12.0 * s, ly, text, Face::Sans, 11.5 * s, false, color, tw - 24.0 * s));
             }
             if links::is_web(&pr.url) {
                 self.ui_hits.push((Rect { x: left, y, w: tw, h: card_h }, UiHit::Link(self.links.len())));
@@ -1942,6 +1980,32 @@ impl State {
         self.send_paste(id, text, bracketed);
         self.panes[&id].session.write(b"\r".to_vec());
         self.window.request_redraw();
+    }
+
+    /// Why a CI failure cannot be sent to this pane now: while Claude waits, Enter would answer it.
+    fn ci_blocked(&self, id: PaneId) -> Option<String> {
+        match self.panes.get(&id).and_then(|p| p.claude).map(|c| c.claude) {
+            None => Some("Aquí ya no hay una sesión de Claude".into()),
+            Some(status::Claude::Waiting) => Some("Claude espera tu respuesta".into()),
+            Some(_) => None,
+        }
+    }
+
+    /// Fetch the log of the pane's failed CI; `UserEvent::CiPrompt` sends it.
+    fn fetch_ci(&mut self, id: PaneId) {
+        let blocked = self.ci_blocked(id);
+        self.window.request_redraw();
+        let Some(pane) = self.panes.get_mut(&id) else { return };
+        pane.ci_notice = blocked;
+        let Some(context::Context { repo, pr: context::PrInfo::Found(pr), .. }) = pane.ctx.as_deref() else { return };
+        if pane.ci_fetching || pane.ci_notice.is_some() {
+            return;
+        }
+        let (repo, number, failed, proxy) = (repo.clone(), pr.number.clone(), pr.failed.clone(), self.proxy.clone());
+        pane.ci_fetching = true;
+        let _ = std::thread::Builder::new().name("ci-log".into()).spawn(move || {
+            let _ = proxy.send_event(UserEvent::CiPrompt(id, ci::fetch(&repo, &number, &failed)));
+        });
     }
 
     /// A button or a text from the Telegram chat, for the pane of the push it answers.
@@ -2930,7 +2994,7 @@ impl State {
         let url = cmd_pane.is_some_and(|id| self.url_at(id).is_some());
         let image = if url { None } else { cmd_pane.and_then(|id| self.file_at(id, links::image_path_at)) };
         let doc = !url && image.is_none() && cmd_pane.is_some_and(|id| self.file_at(id, links::md_path_at).is_some() || self.any_file_at(id).is_some_and(|(p, _)| !links::is_image(&p)));
-        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::Compact(_) | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
+        let over_link = url || image.is_some() || doc || self.ui_hits.iter().any(|(r, h)| matches!(h, UiHit::Link(_) | UiHit::ClaudeMessage | UiHit::Compact(_) | UiHit::SendCi(_) | UiHit::OpenPrs | UiHit::PrsTab(_) | UiHit::PrsRow(_) | UiHit::PrsRange(_)) && r.contains(x, y));
         self.hover_image(image);
         if over_link != self.pointer {
             self.pointer = over_link;
@@ -3715,6 +3779,18 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
+            UserEvent::CiPrompt(id, prompt) => {
+                // Claude may have asked for something while the log was on its way.
+                let prompt = st.ci_blocked(id).map_or(prompt, Err);
+                let Some(pane) = st.panes.get_mut(&id) else { return };
+                pane.ci_fetching = false;
+                match prompt {
+                    Ok(text) => st.type_prompt(id, &text),
+                    Err(e) => pane.ci_notice = Some(e),
+                }
+                st.window.request_redraw();
+                return;
+            }
             UserEvent::RemoteType(pane, text) => {
                 st.type_prompt(pane, &text);
                 return;
@@ -3737,7 +3813,14 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Context(update) => {
                 match update {
                     context::Update::Context(id, ctx) => {
+                        let looking = st.window_focused && st.focused_id() == id;
                         if let Some(p) = st.panes.get_mut(&id) {
+                            // An idle session goes back to unread; a working one gets its own when it ends.
+                            let turned_red = ctx.as_deref().is_some_and(|c| context::ci_turned_red(&mut p.ci, c));
+                            if turned_red && !looking && p.claude.is_some_and(|c| c.claude == status::Claude::Done) {
+                                p.seen = false;
+                            }
+                            p.ci_notice = None;
                             p.ctx = ctx;
                         }
                     }
@@ -4146,6 +4229,11 @@ impl ApplicationHandler<UserEvent> for App {
                             if st.panes.get(&id).and_then(|p| p.claude).is_some_and(|c| c.claude == status::Claude::Done) {
                                 st.type_prompt(id, "/compact");
                             }
+                            return;
+                        }
+                        Some(UiHit::SendCi(id)) => {
+                            st.commit_rename();
+                            st.fetch_ci(id);
                             return;
                         }
                         Some(UiHit::OpenPrs) => {

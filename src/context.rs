@@ -50,6 +50,15 @@ pub struct Pr {
     pub url: String,
     /// CI of the branch's PR/MR only; list items leave it `None`.
     pub ci: Option<Ci>,
+    /// Its failed checks; GitHub only.
+    pub failed: Vec<Check>,
+}
+
+/// A check of a PR: its name and its page.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Check {
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,17 +68,26 @@ pub enum Ci {
     Running,
 }
 
-/// GitHub `statusCheckRollup`: any failure wins, then anything unfinished; empty is no CI.
-fn gh_ci(rollup: &Value) -> Option<Ci> {
-    let checks = rollup.as_array().filter(|a| !a.is_empty())?;
-    let state = |c: &Value| match (c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
+fn gh_check(c: &Value) -> Ci {
+    match (c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
         (_, Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"), _) | (_, _, Some("FAILURE" | "ERROR")) => Ci::Failed,
         (_, _, Some("PENDING" | "EXPECTED")) => Ci::Running,
         (Some(st), ..) if st != "COMPLETED" => Ci::Running,
         _ => Ci::Passed,
-    };
-    let all: Vec<Ci> = checks.iter().map(state).collect();
+    }
+}
+
+/// GitHub `statusCheckRollup`: any failure wins, then anything unfinished; empty is no CI.
+fn gh_ci(rollup: &Value) -> Option<Ci> {
+    let all: Vec<Ci> = rollup.as_array().filter(|a| !a.is_empty())?.iter().map(gh_check).collect();
     [Ci::Failed, Ci::Running].into_iter().find(|c| all.contains(c)).or(Some(Ci::Passed))
+}
+
+/// The failed checks of a `statusCheckRollup`: check runs and commit statuses name things differently.
+fn gh_failed(rollup: &Value) -> Vec<Check> {
+    let text = |c: &Value, a: &str, b: &str| c[a].as_str().or(c[b].as_str()).unwrap_or_default().to_string();
+    let failed = rollup.as_array().into_iter().flatten().filter(|c| gh_check(c) == Ci::Failed);
+    failed.map(|c| Check { name: text(c, "name", "context"), url: text(c, "detailsUrl", "targetUrl") }).collect()
 }
 
 /// GitLab `head_pipeline.status`; skipped, manual or missing is no CI.
@@ -279,7 +297,8 @@ pub fn parse_numstat(out: &str) -> Changes {
 /// The branch's PR, with its CI.
 pub fn parse_gh(json: &str) -> Option<Pr> {
     let v: Value = serde_json::from_str(json).ok()?;
-    Some(Pr { ci: gh_ci(&v["statusCheckRollup"]), ..gh_pr(&v)? })
+    let rollup = &v["statusCheckRollup"];
+    Some(Pr { ci: gh_ci(rollup), failed: gh_failed(rollup), ..gh_pr(&v)? })
 }
 
 /// The branch's MR, with its CI.
@@ -305,7 +324,7 @@ fn gh_pr(v: &Value) -> Option<Pr> {
         (_, _, Some("CHANGES_REQUESTED")) => PrState::ChangesRequested,
         _ => PrState::Open,
     };
-    Some(Pr { number: format!("#{}", v["number"].as_u64()?), title: v["title"].as_str()?.to_string(), state, url: v["url"].as_str().unwrap_or_default().into(), ci: None })
+    Some(Pr { number: format!("#{}", v["number"].as_u64()?), title: v["title"].as_str()?.to_string(), state, url: v["url"].as_str().unwrap_or_default().into(), ci: None, failed: vec![] })
 }
 
 fn glab_mr(v: &Value) -> Option<Pr> {
@@ -316,7 +335,19 @@ fn glab_mr(v: &Value) -> Option<Pr> {
         _ if draft => PrState::Draft,
         _ => PrState::Open,
     };
-    Some(Pr { number: format!("!{}", v["iid"].as_u64()?), title: v["title"].as_str()?.to_string(), state, url: v["web_url"].as_str().unwrap_or_default().into(), ci: None })
+    Some(Pr { number: format!("!{}", v["iid"].as_u64()?), title: v["title"].as_str()?.to_string(), state, url: v["web_url"].as_str().unwrap_or_default().into(), ci: None, failed: vec![] })
+}
+
+/// Whether the CI of a branch just turned to failed. `last` keeps the branch and whether it
+/// was failed; a lookup that got no answer changes nothing, so one failure tells only once.
+pub fn ci_turned_red(last: &mut Option<(Option<String>, bool)>, ctx: &Context) -> bool {
+    let failed = match &ctx.pr {
+        PrInfo::Found(pr) => pr.ci == Some(Ci::Failed),
+        PrInfo::None => false,
+        PrInfo::Unknown | PrInfo::Error(_) => return false,
+    };
+    let before = last.replace((ctx.branch.clone(), failed));
+    failed && before == Some((ctx.branch.clone(), false))
 }
 
 /// One line for a permission request: tool plus its main argument.
@@ -522,23 +553,32 @@ pub fn run(program: &str, args: &[&str], dir: &Path, timeout: Duration) -> Resul
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { format!("{program} no está instalado") } else { e.to_string() }
         })?;
+    // Read while it runs: a child that fills the pipe (64 KB, less than many logs) stops.
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let end = Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(format!("{program}: tiempo agotado"));
             }
         }
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(error_line(&String::from_utf8_lossy(&out.stderr)))
-    }
+    };
+    let text = |t: std::thread::JoinHandle<Vec<u8>>| String::from_utf8_lossy(&t.join().unwrap_or_default()).into_owned();
+    if status.success() { Ok(text(out)) } else { Err(error_line(&text(err))) }
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = vec![];
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
 }
 
 /// The line of a failed command's stderr to show: the first one that is not
@@ -640,23 +680,35 @@ pub fn spawn(send: impl Fn(Update) -> bool + Send + 'static, cwd_of: fn(u32) -> 
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("context".into())
-        .spawn(move || worker(rx, send, cwd_of))
+        .spawn(move || worker(rx, send, cwd_of, |repo, prov| (pull_request(repo, prov), open_prs(repo, prov)), PR_EVERY))
         .expect("spawn context thread");
     tx
 }
 
-fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) -> Option<PathBuf>) {
+fn worker(
+    rx: Receiver<Request>,
+    send: impl Fn(Update) -> bool,
+    cwd_of: fn(u32) -> Option<PathBuf>,
+    lookup: impl Fn(&Path, Option<Provider>) -> (PrInfo, OpenPrs),
+    pr_every: Duration,
+) {
     let mut panes: Vec<(PaneId, u32)> = vec![];
     let mut repos: HashMap<PathBuf, RepoState> = HashMap::new();
     // Repo each pane was last seen in.
     let mut last_repo: HashMap<PaneId, PathBuf> = HashMap::new();
     let mut urgent: Vec<PaneId> = vec![];
     let mut visible: Vec<PaneId> = vec![];
+    // When to look up a pane's PR again although it is hidden: after a turn, as a push may
+    // have started CI, and then while CI runs.
+    let mut follow: HashMap<PaneId, Instant> = HashMap::new();
     let mut sums: HashMap<PathBuf, OutputSum> = HashMap::new();
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Request::Panes(p)) => panes = p,
-            Ok(Request::Refresh(id)) => urgent.push(id),
+            Ok(Request::Refresh(id)) => {
+                urgent.push(id);
+                follow.insert(id, Instant::now() + pr_every);
+            }
             Ok(Request::Visible(v)) => visible = v,
             Ok(Request::Transcript(id, path)) => {
                 let mut t = transcript_tail(&path);
@@ -668,10 +720,12 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return,
         }
-        // Group on-screen (or just-finished) panes by repository; a pane that left
-        // git is told so once. Hidden panes keep their last context until shown.
+        follow.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        let late: Vec<PaneId> = follow.iter().filter(|(_, due)| **due <= Instant::now()).map(|(id, _)| *id).collect();
+        // Group on-screen, just-finished and followed panes by repository; a pane that left
+        // git is told so once. Other hidden panes keep their last context until shown.
         let mut by_repo: HashMap<PathBuf, Vec<PaneId>> = HashMap::new();
-        for &(id, pid) in panes.iter().filter(|(id, _)| visible.contains(id) || urgent.contains(id)) {
+        for &(id, pid) in panes.iter().filter(|(id, _)| visible.contains(id) || urgent.contains(id) || late.contains(id)) {
             let Some(cwd) = cwd_of(pid) else { continue };
             let root = repo_root(&cwd);
             let prev = match &root {
@@ -685,6 +739,7 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
             match root {
                 Some(root) => by_repo.entry(root).or_default().push(id),
                 None => {
+                    follow.remove(&id);
                     if prev.is_some() && !send(Update::Context(id, None)) {
                         return;
                     }
@@ -706,11 +761,12 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
                 }
             }
             let forced = ids.iter().any(|id| urgent.contains(id));
-            let git_due = forced || st.git_at.is_none_or(|t| t.elapsed() >= GIT_EVERY);
+            let live = forced || ids.iter().any(|id| visible.contains(id));
+            let git_due = live && st.git_at.is_none_or(|t| t.elapsed() >= GIT_EVERY);
             let branch_now = branch(&repo);
             let pr_due = forced
-                || st.pr_at.as_ref().is_none_or(|(t, b)| t.elapsed() >= PR_EVERY || *b != branch_now);
-            if !git_due && !pr_due {
+                || st.pr_at.as_ref().is_none_or(|(t, b)| t.elapsed() >= pr_every || *b != branch_now);
+            if !forced && !git_due && !pr_due {
                 continue;
             }
             let remote = git(&repo, &["remote", "get-url", "origin"]).unwrap_or_default();
@@ -718,10 +774,22 @@ fn worker(rx: Receiver<Request>, send: impl Fn(Update) -> bool, cwd_of: fn(u32) 
             let prev = st.ctx.as_ref().map_or((PrInfo::Unknown, OpenPrs::default()), |c| (c.pr.clone(), c.open.clone()));
             let (pr, open) = if pr_due {
                 st.pr_at = Some((Instant::now(), branch_now.clone()));
-                (pull_request(&repo, prov), open_prs(&repo, prov))
+                lookup(&repo, prov)
             } else {
                 prev
             };
+            if pr_due {
+                let running = |pr: &PrInfo| matches!(pr, PrInfo::Found(pr) if pr.ci == Some(Ci::Running));
+                // One failed lookup (no network) does not end the wait.
+                let keep = running(&pr) || matches!(pr, PrInfo::Error(_)) && st.ctx.as_ref().is_some_and(|c| running(&c.pr));
+                for id in &ids {
+                    if keep {
+                        follow.insert(*id, Instant::now() + pr_every);
+                    } else if late.contains(id) {
+                        follow.remove(id);
+                    }
+                }
+            }
             let ctx = Context {
                 repo: repo.clone(),
                 branch: branch_now,
@@ -756,7 +824,7 @@ mod tests {
     }
 
     fn pr(state: PrState) -> PrInfo {
-        PrInfo::Found(Pr { number: "#1".into(), title: "t".into(), state, url: String::new(), ci: None })
+        PrInfo::Found(Pr { number: "#1".into(), title: "t".into(), state, url: String::new(), ci: None, failed: vec![] })
     }
 
     #[test]
@@ -818,6 +886,82 @@ mod tests {
         tx.send(Request::Visible(vec![2])).unwrap();
         assert_eq!(next(), Some(2));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn follows_ci_of_a_hidden_pane_until_it_settles() {
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let root = ROOT.get_or_init(|| std::env::temp_dir().join(format!("cardumen-follow-{}", std::process::id())));
+        std::fs::create_dir_all(root).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success());
+        let (out_tx, out) = channel();
+        let (looked_tx, looked) = channel();
+        let (tx, rx) = channel();
+        // Right after the push CI has not started; then it runs, one lookup fails, and it ends.
+        let answers = std::cell::RefCell::new(vec![Some(Ci::Failed), None, Some(Ci::Running), Some(Ci::Running), Some(Ci::Passed)]);
+        let lookup = move |_: &Path, _: Option<Provider>| {
+            looked_tx.send(()).unwrap();
+            let found = |ci| PrInfo::Found(Pr { number: "#1".into(), title: "t".into(), state: PrState::Open, url: String::new(), ci, failed: vec![] });
+            let pr = match answers.borrow_mut().pop() {
+                Some(None) => PrInfo::Error("sin red".into()),
+                Some(ci) => found(ci),
+                None => found(Some(Ci::Failed)),
+            };
+            (pr, OpenPrs::default())
+        };
+        std::thread::spawn(move || worker(rx, move |u| out_tx.send(u).is_ok(), |_| ROOT.get().cloned(), lookup, Duration::from_millis(100)));
+        tx.send(Request::Panes(vec![(1, 0)])).unwrap();
+        // Hidden and no turn yet: nothing is looked up.
+        assert!(looked.recv_timeout(Duration::from_millis(1200)).is_err());
+        tx.send(Request::Refresh(1)).unwrap();
+        for i in 0..5 {
+            assert!(looked.recv_timeout(Duration::from_secs(5)).is_ok(), "lookup {i}");
+        }
+        // Failed: it stops.
+        assert!(looked.recv_timeout(Duration::from_millis(2500)).is_err());
+        let last = out.try_iter().filter_map(|u| if let Update::Context(1, c) = u { c } else { None }).last().unwrap();
+        assert!(matches!(last.pr, PrInfo::Found(pr) if pr.ci == Some(Ci::Failed)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failure_tells_once() {
+        let ctx = |branch: &str, pr: PrInfo| Context { repo: "/r".into(), branch: Some(branch.into()), spec: None, changes: None, pr, open: OpenPrs::default(), provider: None };
+        let ci = |ci| match pr(PrState::Open) {
+            PrInfo::Found(p) => PrInfo::Found(Pr { ci, ..p }),
+            other => other,
+        };
+        let mut last = None;
+        let mut red = |branch: &str, pr: PrInfo| ci_turned_red(&mut last, &ctx(branch, pr));
+        // Already failed when first seen: old news.
+        assert!(!red("a", ci(Some(Ci::Failed))));
+        assert!(!red("a", ci(Some(Ci::Running))));
+        assert!(red("a", ci(Some(Ci::Failed))));
+        assert!(!red("a", ci(Some(Ci::Failed))));
+        assert!(!red("a", PrInfo::Error("sin red".into())));
+        assert!(!red("a", ci(Some(Ci::Failed))), "same failure after a lookup error");
+        assert!(!red("b", ci(Some(Ci::Failed))), "another branch");
+        // CI that failed before it was ever seen running.
+        assert!(!red("b", ci(None)));
+        assert!(red("b", ci(Some(Ci::Failed))));
+    }
+
+    #[test]
+    fn run_reads_more_than_a_pipe_holds() {
+        let out = run("head", &["-c", "300000", "/dev/zero"], Path::new("/"), Duration::from_secs(5)).unwrap();
+        assert_eq!(out.len(), 300_000);
+        assert_eq!(run("sleep", &["5"], Path::new("/"), Duration::from_millis(50)), Err("sleep: tiempo agotado".into()));
+        assert_eq!(run("sh", &["-c", "echo boom >&2; exit 1"], Path::new("/"), Duration::from_secs(5)), Err("boom".into()));
+    }
+
+    #[test]
+    fn failed_checks_have_name_and_link() {
+        let json = r#"{"number":49,"title":"t","state":"OPEN","statusCheckRollup":[
+            {"__typename":"CheckRun","name":"Clippy and tests","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/1/job/2"},
+            {"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/1/job/3"},
+            {"__typename":"StatusContext","context":"Vercel","state":"FAILURE","targetUrl":"https://vercel.com/x"}]}"#;
+        let check = |name: &str, url: &str| Check { name: name.into(), url: url.into() };
+        assert_eq!(parse_gh(json).unwrap().failed, [check("Clippy and tests", "https://github.com/o/r/actions/runs/1/job/2"), check("Vercel", "https://vercel.com/x")]);
     }
 
     #[test]
@@ -910,7 +1054,7 @@ mod tests {
     fn pr_json() {
         let gh = r#"{"isDraft":false,"number":42,"reviewDecision":"CHANGES_REQUESTED","state":"OPEN","title":"Add panel","url":"https://github.com/a/b/pull/42"}"#;
         let url = "https://github.com/a/b/pull/42".to_string();
-        assert_eq!(parse_gh(gh).unwrap(), Pr { number: "#42".into(), title: "Add panel".into(), state: PrState::ChangesRequested, url, ci: None });
+        assert_eq!(parse_gh(gh).unwrap(), Pr { number: "#42".into(), title: "Add panel".into(), state: PrState::ChangesRequested, url, ci: None, failed: vec![] });
         let gh = r#"{"isDraft":true,"number":7,"reviewDecision":"","state":"OPEN","title":"wip"}"#;
         assert_eq!(parse_gh(gh).unwrap().state, PrState::Draft);
         let gl = r#"{"iid":17,"title":"Fix","state":"opened","draft":false,"web_url":"https://gl.dev/a/-/merge_requests/17"}"#;
