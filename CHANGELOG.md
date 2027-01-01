@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/Proskynete/cardumen/compare/v0.1.3...v0.2.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **context:** warn before compaction and measure against its real size ([#58](https://github.com/Proskynete/cardumen/issues/58)) ([3cdcc8f](https://github.com/Proskynete/cardumen/commit/3cdcc8ff7a3032993a93859753a5a4b3ba0f7381))
+* **sidebar:** tell unread sessions from read ones ([#56](https://github.com/Proskynete/cardumen/issues/56)) ([72acc4e](https://github.com/Proskynete/cardumen/commit/72acc4ea2f50ceae056e11f3e04706b21e13ff4c))
+
 ## [0.1.3](https://github.com/Proskynete/cardumen/compare/v0.1.2...v0.1.3) (2026-12-31)
 
 
