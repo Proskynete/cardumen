@@ -31,6 +31,12 @@ Session rows SHALL be 10-pt rounded, with a coloured status dot, the title and a
 ### Requirement: Resumen panel
 The panel SHALL have a title and a Resumen / Cambios switch. Resumen SHALL draw the step pipeline as a rail with circles (done: filled green; current: accent ring with halo; future: hollow), and show Claude's ask or last message and the PR/MR in rounded cards, plus a change summary with coloured counts. Cambios SHALL list every changed file (up to 30) with its counts.
 
+The title and the switch SHALL stay at the top of the panel and the context and limits at the bottom; what is between them SHALL scroll with the wheel or the trackpad when it does not fit, and SHALL NOT take clicks where it is covered. Changing the pane or the tab of the panel SHALL go back to the top. The wheel over the panel SHALL NOT scroll a terminal.
+
+#### Scenario: Window too short for the panel
+- **WHEN** the summary is taller than the room between the switch and the footer, and the user scrolls over the panel
+- **THEN** the summary moves until its end is above the footer, and the title, the switch and the footer stay in place
+
 #### Scenario: Switch to Cambios
 - **WHEN** the user clicks "Cambios"
 - **THEN** the panel lists the changed files instead of the summary

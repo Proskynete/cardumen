@@ -392,6 +392,11 @@ struct State {
     next_tick: Instant,
     panel: bool,
     panel_changes: bool,
+    /// How far the panel's content is scrolled, and how far it can be, in px.
+    panel_scroll: f32,
+    panel_max: f32,
+    /// The pane and tab it is scrolled in; another one starts at the top.
+    panel_view: (PaneId, bool),
     usage_open: bool,
     usage_range: usage::Range,
     usage: Option<Box<usage::Summary>>,
@@ -882,14 +887,29 @@ impl State {
         let size = self.window.inner_size();
         let (x0, height) = (size.width as f32 - pw, size.height as f32);
         out.push(Chrome::Rect { rect: Rect { x: x0, y: 0.0, w: pw, h: height }, color: PANEL });
-        let mut footer = vec![];
+        let (mut header, mut footer) = (vec![], vec![]);
+        let top = self.panel_header(&mut header, x0, pw);
         let bottom = self.panel_footer(&mut footer, x0, pw, height);
-        let first = self.ui_hits.len();
-        self.panel_body(out, x0, pw, bottom);
-        // The footer covers what does not fit above it, clicks included.
-        for (r, _) in &mut self.ui_hits[first..] {
-            r.h = r.h.min((bottom - r.y).max(0.0));
+        let view = (self.focused_id(), self.panel_changes);
+        if self.panel_view != view {
+            self.panel_view = view;
+            self.panel_scroll = 0.0;
         }
+        let first = self.ui_hits.len();
+        let start = top + 14.0 * s - self.panel_scroll;
+        let end = self.panel_body(out, x0, pw, start) + 14.0 * s;
+        self.panel_max = (end + self.panel_scroll - bottom).max(0.0);
+        // The content got shorter: one more frame at its new end.
+        if self.panel_scroll > self.panel_max {
+            self.panel_scroll = self.panel_max;
+            self.window.request_redraw();
+        }
+        // The header and the footer cover what scrolls under them, clicks included.
+        for (r, _) in &mut self.ui_hits[first..] {
+            *r = clip_y(*r, top, bottom);
+        }
+        out.push(Chrome::Rect { rect: Rect { x: x0, y: 0.0, w: pw, h: top }, color: PANEL });
+        out.extend(header);
         out.extend(footer);
         out.push(Chrome::Rect { rect: Rect { x: x0, y: 0.0, w: s, h: height }, color: HAIRLINE });
     }
@@ -954,18 +974,12 @@ impl State {
         top
     }
 
-    /// The panel above its footer, which starts at `height`.
-    fn panel_body(&mut self, out: &mut Vec<Chrome>, x0: f32, pw: f32, height: f32) {
+    /// Title and Resumen / Cambios switch, fixed at the top of the panel. Returns its bottom.
+    fn panel_header(&mut self, out: &mut Vec<Chrome>, x0: f32, pw: f32) -> f32 {
         let s = self.scale();
         let left = x0 + 18.0 * s;
         let tw = pw - 36.0 * s;
-        let id = self.focused_id();
-        let Some(pane) = self.panes.get(&id) else { return };
-        let title = self.tabs.active().name.clone().unwrap_or_else(|| self.pane_label(id));
-        let ctx = pane.ctx.clone();
-        let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
-        let (ci_fetching, ci_notice) = (pane.ci_fetching, pane.ci_notice.clone());
-
+        let title = self.tabs.active().name.clone().unwrap_or_else(|| self.pane_label(self.focused_id()));
         let mut y = BAR_H * s;
         let title_px = 16.0 * s;
         match &self.renaming {
@@ -994,7 +1008,19 @@ impl State {
         }
         y += 23.0 * s;
         out.push(Chrome::Rect { rect: Rect { x: x0, y, w: pw, h: s }, color: HAIRLINE });
-        y += 14.0 * s;
+        y
+    }
+
+    /// What scrolls between the panel's header and its footer, from `y`. Returns its end.
+    fn panel_body(&mut self, out: &mut Vec<Chrome>, x0: f32, pw: f32, mut y: f32) -> f32 {
+        let s = self.scale();
+        let left = x0 + 18.0 * s;
+        let tw = pw - 36.0 * s;
+        let id = self.focused_id();
+        let Some(pane) = self.panes.get(&id) else { return y };
+        let ctx = pane.ctx.clone();
+        let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
+        let (ci_fetching, ci_notice) = (pane.ci_fetching, pane.ci_notice.clone());
 
         let section = |out: &mut Vec<Chrome>, y: &mut f32, t: &str| {
             out.push(label(left, *y, t.to_uppercase(), Face::Sans, 10.5 * s, true, theme::MUTED, tw));
@@ -1002,12 +1028,11 @@ impl State {
         };
         let Some(ctx) = ctx else {
             out.push(label(left, y, "Fuera de un repo git".into(), Face::Sans, 12.5 * s, false, theme::MUTED, tw));
-            return;
+            return y + 18.0 * s;
         };
 
         if self.panel_changes {
-            self.changes_list(out, &ctx, left, tw, y, height, 30);
-            return;
+            return self.changes_list(out, &ctx, left, tw, y, 30);
         }
 
         // Paso: rail with circles.
@@ -1199,20 +1224,19 @@ impl State {
         y += 8.0 * s;
 
         section(out, &mut y, "Cambios");
-        self.changes_list(out, &ctx, left, tw, y, height, 3);
+        self.changes_list(out, &ctx, left, tw, y, 3)
     }
 
-    /// Change summary plus up to `limit` files.
-    #[allow(clippy::too_many_arguments)]
-    fn changes_list(&mut self, out: &mut Vec<Chrome>, ctx: &context::Context, left: f32, tw: f32, mut y: f32, height: f32, limit: usize) {
+    /// Change summary plus up to `limit` files, from `y`. Returns its end.
+    fn changes_list(&mut self, out: &mut Vec<Chrome>, ctx: &context::Context, left: f32, tw: f32, mut y: f32, limit: usize) -> f32 {
         let s = self.scale();
         let Some(c) = &ctx.changes else {
             out.push(label(left, y, "—".into(), Face::Sans, 12.0 * s, false, theme::MUTED, tw));
-            return;
+            return y + 18.0 * s;
         };
         if c.total_files == 0 {
             out.push(label(left, y, "Sin cambios".into(), Face::Sans, 12.0 * s, false, theme::MUTED, tw));
-            return;
+            return y + 18.0 * s;
         }
         let px = 12.5 * s;
         let unit = if c.total_files == 1 { "archivo" } else { "archivos" };
@@ -1233,9 +1257,6 @@ impl State {
         }
         let mpx = 11.5 * s;
         for (i, f) in c.files.iter().take(limit).enumerate() {
-            if y + 20.0 * s > height {
-                break;
-            }
             self.ui_hits.push((Rect { x: left, y, w: tw, h: 20.0 * s }, UiHit::DiffFile(i)));
             out.push(label(left, y, format!("+{}", f.added), Face::Mono, mpx, false, SUCCESS, 44.0 * s));
             out.push(label(left + 44.0 * s, y, format!("−{}", f.removed), Face::Mono, mpx, false, ERROR, 40.0 * s));
@@ -1248,6 +1269,7 @@ impl State {
             out.push(label(left + 86.0 * s, y, path, Face::Mono, mpx, false, theme::MUTED, path_w));
             y += 20.0 * s;
         }
+        y
     }
 
     fn toggle_usage(&mut self) {
@@ -3934,6 +3956,9 @@ impl ApplicationHandler<UserEvent> for App {
             next_tick: Instant::now(),
             panel: true,
             panel_changes: false,
+            panel_scroll: 0.0,
+            panel_max: 0.0,
+            panel_view: (0, false),
             usage_open: false,
             usage_range: usage::Range::Days(30),
             usage: None,
@@ -4745,6 +4770,17 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseWheel { .. } if st.usage_open => {}
+            WindowEvent::MouseWheel { delta, .. } if st.mouse.x as f32 >= st.window.inner_size().width as f32 - st.panel_w() => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * DOC_LINE_H * st.scale(),
+                    MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                };
+                let to = (st.panel_scroll + dy).clamp(0.0, st.panel_max);
+                if to != st.panel_scroll {
+                    st.panel_scroll = to;
+                    st.window.request_redraw();
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } if st.doc.is_some() && st.content_rect().contains(st.mouse.x as f32, st.mouse.y as f32) => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * DOC_LINE_H * st.scale(),
@@ -5002,6 +5038,12 @@ fn md_face(style: markdown::Style) -> (Face, bool) {
     }
 }
 
+/// The part of `r` between `top` and `bottom`; no height when it is outside.
+fn clip_y(r: Rect, top: f32, bottom: f32) -> Rect {
+    let y = r.y.max(top);
+    Rect { y, h: ((r.y + r.h).min(bottom) - y).max(0.0), ..r }
+}
+
 fn epoch_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -5072,6 +5114,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_stop_at_the_panel_edges() {
+        let clip = |y, h| {
+            let r = clip_y(Rect { x: 5.0, y, w: 7.0, h }, 100.0, 200.0);
+            assert_eq!((r.x, r.w), (5.0, 7.0));
+            (r.y, r.h)
+        };
+        assert_eq!(clip(120.0, 30.0), (120.0, 30.0));
+        assert_eq!(clip(90.0, 30.0), (100.0, 20.0));
+        assert_eq!(clip(190.0, 30.0), (190.0, 10.0));
+        assert_eq!(clip(50.0, 300.0), (100.0, 100.0));
+        for (y, h) in [(20.0, 30.0), (200.0, 30.0), (250.0, 30.0)] {
+            assert_eq!(clip(y, h).1, 0.0, "{y}");
+        }
+    }
 
     #[test]
     fn key_action_maps_cmd_keys() {
