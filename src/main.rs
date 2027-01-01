@@ -1728,6 +1728,87 @@ impl State {
         self.window.request_redraw();
     }
 
+    /// Popup keys: true when the popup took the key. `Other` keys fall through to the
+    /// shell and drop the selection, so typing keeps filtering.
+    fn popup_key(&mut self, key: &Key) -> bool {
+        let Some(popup) = self.popup.as_mut() else { return false };
+        let key = match key {
+            _ if self.mods.super_key() => complete::PopupKey::Other,
+            Key::Named(NamedKey::Tab) => complete::PopupKey::Tab,
+            Key::Named(NamedKey::ArrowUp) => complete::PopupKey::Up,
+            Key::Named(NamedKey::ArrowDown) => complete::PopupKey::Down,
+            Key::Named(NamedKey::Enter) => complete::PopupKey::Enter,
+            Key::Named(NamedKey::Escape) => complete::PopupKey::Esc,
+            _ => complete::PopupKey::Other,
+        };
+        let taken = match complete::next_sel(popup.sel, popup.items.len(), key) {
+            complete::SelStep::Select(sel) => {
+                popup.sel = sel;
+                true
+            }
+            complete::SelStep::Fill(i) => {
+                self.popup_fill(i);
+                true
+            }
+            complete::SelStep::Dismiss => {
+                self.popup_dismissed = Some(popup.request.prefix.clone());
+                self.popup = None;
+                true
+            }
+            complete::SelStep::Pass => {
+                popup.sel = None;
+                false
+            }
+        };
+        if taken {
+            self.window.request_redraw();
+        }
+        taken
+    }
+
+    /// The folder list under the cursor, drawn over the focused pane.
+    fn popup_chrome(&mut self) -> Vec<Chrome> {
+        let mut out = vec![];
+        if self.overlay() || self.usage_open || self.switcher.is_some() {
+            return out;
+        }
+        let Some(popup) = self.popup.as_ref() else { return out };
+        let s = self.scale();
+        let prect = self.focused().rect;
+        let (ox, oy) = self.grid_origin(prect);
+        let (cw, ch) = (self.fonts.cell_w, self.fonts.cell_h);
+        let (px, row_h) = (13.0 * s, 28.0 * s);
+        let items = popup.items.clone();
+        let (sel, anchor) = (popup.sel, popup.anchor);
+        let widest = items.iter().map(|n| self.fonts.run(n, Face::Sans, px, false).width).fold(0.0, f32::max);
+        let w = (widest + 56.0 * s).max(140.0 * s).min(prect.w);
+        let h = items.len() as f32 * row_h + 8.0 * s;
+        let x = (ox + anchor.0 as f32 * cw).min(prect.x + prect.w - w).max(prect.x);
+        let below = oy + (anchor.1 + 1) as f32 * ch;
+        let y = if below + h <= prect.y + prect.h { below } else { (oy + anchor.1 as f32 * ch - h).max(prect.y) };
+        out.push(Chrome::Round { rect: Rect { x: x - s, y: y - s, w: w + 2.0 * s, h: h + 2.0 * s }, radius: 9.0 * s, color: HAIRLINE });
+        out.push(Chrome::Round { rect: Rect { x, y, w, h }, radius: 8.0 * s, color: PANEL });
+        let mut rows = vec![];
+        let mut ry = y + 4.0 * s;
+        for (i, name) in items.iter().enumerate() {
+            let row = Rect { x: x + 4.0 * s, y: ry, w: w - 8.0 * s, h: row_h };
+            if sel == Some(i) {
+                out.push(Chrome::Round { rect: row, radius: 6.0 * s, color: SELECTED });
+            }
+            let ty = ry + (row_h - px * 1.3) / 2.0;
+            out.push(label(x + 10.0 * s, ty, "\u{f07b}".into(), Face::Mono, px, false, theme::MUTED, 20.0 * s));
+            let nw = self.fonts.run(name, Face::Sans, px, false).width;
+            out.push(label(x + 30.0 * s, ty, name.clone(), Face::Sans, px, sel == Some(i), theme::FOREGROUND, w - 40.0 * s));
+            out.push(label(x + 30.0 * s + nw, ty, "/".into(), Face::Sans, px, false, theme::MUTED, 12.0 * s));
+            rows.push(row);
+            ry += row_h;
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            popup.rows = rows;
+        }
+        out
+    }
+
     /// The switcher box, drawn over the panes.
     fn switcher_chrome(&mut self) -> Vec<Chrome> {
         let mut out = vec![];
@@ -2790,6 +2871,9 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
+                if st.popup.is_some() && st.popup_key(&event.logical_key) {
+                    return;
+                }
                 let plain = event.key_without_modifiers();
                 if st.shortcut(&event.logical_key, &plain, event.physical_key, event_loop) {
                     return;
@@ -2869,6 +2953,12 @@ impl ApplicationHandler<UserEvent> for App {
                         None => st.switcher = None,
                     }
                     st.window.request_redraw();
+                    return;
+                }
+                if pressed && button == MouseButton::Left
+                    && let Some(i) = st.popup.as_ref().and_then(|p| p.rows.iter().position(|r| r.contains(x, y)))
+                {
+                    st.popup_fill(i);
                     return;
                 }
                 if pressed && button == MouseButton::Left {
@@ -3091,7 +3181,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 st.refresh_popup();
                 let chrome = st.chrome();
-                let overlay = st.switcher_chrome();
+                let mut overlay = st.switcher_chrome();
+                overlay.extend(st.popup_chrome());
                 // Hit-boxes were rebuilt: the hand cursor follows panel changes under a still mouse.
                 st.update_pointer();
                 let focused = st.focused_id();

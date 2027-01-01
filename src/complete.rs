@@ -72,6 +72,44 @@ pub fn cursor_row<L: EventListener>(term: &Term<L>) -> Option<String> {
     Some((0..cursor.column.0).map(|c| &row[alacritty_terminal::index::Column(c)]).filter(|cell| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)).map(|cell| cell.c).collect())
 }
 
+/// A key pressed while the popup shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PopupKey {
+    Up,
+    Down,
+    Enter,
+    Tab,
+    Esc,
+    Other,
+}
+
+/// What the popup does with a key: change the selection, fill in a row, hide until
+/// the word changes, or let the key through to the shell.
+#[derive(PartialEq, Eq, Debug)]
+pub enum SelStep {
+    Select(Option<usize>),
+    Fill(usize),
+    Dismiss,
+    Pass,
+}
+
+/// The key table: with no row selected only Tab and ↓ act; once one is, the arrows,
+/// Enter, Tab and Esc belong to the popup.
+pub fn next_sel(sel: Option<usize>, n: usize, key: PopupKey) -> SelStep {
+    use PopupKey::*;
+    use SelStep::*;
+    match (sel, key) {
+        (None, Tab) => Fill(0),
+        (None, Down) => Select(Some(0)),
+        (None, _) => Pass,
+        (Some(i), Up) => Select(i.checked_sub(1)),
+        (Some(i), Down) => Select(Some((i + 1).min(n.saturating_sub(1)))),
+        (Some(i), Enter | Tab) => Fill(i),
+        (Some(_), Esc) => Dismiss,
+        (Some(_), Other) => Pass,
+    }
+}
+
 /// Rows the popup shows at most (same as the quick switcher).
 pub const ROWS: usize = 8;
 
@@ -205,5 +243,20 @@ mod tests {
         assert_eq!(cursor_row(&term).as_deref(), Some("~ ❯ cd 日本"));
         advance(&mut term, b"\x1b[?1049h");
         assert_eq!(cursor_row(&term), None);
+    }
+
+    #[test]
+    fn key_table() {
+        use PopupKey::*;
+        use SelStep::*;
+        assert_eq!(next_sel(None, 3, Tab), Fill(0));
+        assert_eq!(next_sel(None, 3, Down), Select(Some(0)));
+        assert_eq!(next_sel(None, 3, Enter), Pass);
+        assert_eq!(next_sel(None, 3, Esc), Pass);
+        assert_eq!(next_sel(Some(0), 3, Up), Select(None));
+        assert_eq!(next_sel(Some(2), 3, Down), Select(Some(2)));
+        assert_eq!(next_sel(Some(1), 3, Enter), Fill(1));
+        assert_eq!(next_sel(Some(1), 3, Esc), Dismiss);
+        assert_eq!(next_sel(Some(1), 3, Other), Pass);
     }
 }

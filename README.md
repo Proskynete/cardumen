@@ -64,6 +64,7 @@ Para desarrollo: `cargo run --release`.
 | Cmd+I | mostrar / ocultar el panel Resumen |
 | Cmd+G | ver el diff completo |
 | Cmd+F | buscar en el panel (Enter: anterior, Shift+Enter: siguiente, Esc cierra) |
+| Tab, ↓/↑, Enter, Esc | completar carpetas al escribir `cd ` (Tab: la primera; ↓ elige, Esc cierra) |
 | Cmd+clic, Cmd+hover | abrir un link / previsualizar una imagen |
 | Cmd+U | panel de uso (Esc cierra) |
 | Cmd+C / Cmd+V | copiar / pegar (seleccionar también copia) |
