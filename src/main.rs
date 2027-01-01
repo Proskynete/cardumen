@@ -720,13 +720,11 @@ impl State {
         // Footer: button to the usage dashboard.
         let footer = Rect { x: 8.0 * s, y: height - 44.0 * s, w: w - 16.0 * s, h: 34.0 * s };
         let hover = footer.contains(self.mouse.x as f32, self.mouse.y as f32);
-        // Above it, how much of the Claude plan's limits is used.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let limits = self.limits.lines(now);
+        // Above it, the agents near a limit of their plan.
+        let limits = self.limits.warnings(epoch_now());
         let limits_h = if limits.is_empty() { 0.0 } else { 17.0 * s * limits.len() as f32 + 4.0 * s };
-        for (i, (text, warn)) in limits.into_iter().enumerate() {
-            let color = if warn { WARM } else { theme::MUTED };
-            out.push(label(18.0 * s, footer.y - limits_h + 17.0 * s * i as f32, text, Face::Sans, 11.5 * s, false, color, w - 36.0 * s));
+        for (i, text) in limits.into_iter().enumerate() {
+            out.push(label(18.0 * s, footer.y - limits_h + 17.0 * s * i as f32, text, Face::Sans, 11.5 * s, false, WARM, w - 36.0 * s));
         }
         out.push(Chrome::Rect { rect: Rect { x: 0.0, y: footer.y - 8.0 * s - limits_h, w: w - s, h: s }, color: HAIRLINE });
         if hover {
@@ -1020,6 +1018,21 @@ impl State {
                 }
                 y += 24.0 * s;
             }
+        }
+        // Limits of the plan of the agent in this pane.
+        let limits = claude.map_or(vec![], |_| self.limits.of(limits::Agent::Claude, epoch_now()));
+        for l in &limits {
+            let color = if l.near() { WARM } else { theme::MUTED };
+            out.push(label(left, y, format!("Límite {}", l.name()), Face::Sans, 11.5 * s, false, color, 64.0 * s));
+            out.push(label(left + 64.0 * s, y, l.status(epoch_now()), Face::Sans, 11.5 * s, false, color, 124.0 * s));
+            let bar = Rect { x: left + 192.0 * s, y: y + 6.0 * s, w: tw - 192.0 * s, h: 3.0 * s };
+            out.push(Chrome::Round { rect: bar, radius: 1.5 * s, color: HAIRLINE });
+            let color = if l.near() { WARM } else { theme::ACCENT };
+            out.push(Chrome::Round { rect: Rect { w: (bar.w * l.used as f32 / 100.0).max(3.0 * s), ..bar }, radius: 1.5 * s, color });
+            y += 19.0 * s;
+        }
+        if !limits.is_empty() {
+            y += 6.0 * s;
         }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
@@ -4112,7 +4125,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             UserEvent::Limits(new) => {
-                let before = st.limits;
+                let before = st.limits.clone();
                 st.limits.merge(new);
                 if st.limits != before {
                     st.window.request_redraw();
@@ -4809,7 +4822,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         if now >= st.next_tick {
             st.next_tick = now + Duration::from_secs(30);
-            if st.sidebar && (st.limits != limits::Limits::default() || st.panes.values().any(|p| p.claude.is_some())) {
+            if (st.sidebar || st.panel) && (st.limits != limits::Limits::default() || st.panes.values().any(|p| p.claude.is_some())) {
                 st.window.request_redraw();
             }
         }
@@ -4956,6 +4969,10 @@ fn md_face(style: markdown::Style) -> (Face, bool) {
         markdown::Style::Bold => (Face::Sans, true),
         markdown::Style::Code => (Face::Mono, false),
     }
+}
+
+fn epoch_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 #[allow(clippy::too_many_arguments)]
