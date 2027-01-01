@@ -154,6 +154,9 @@ struct Pane {
     generated: Option<u64>,
     /// The model's context window, as the session's hooks report it.
     window: Option<u64>,
+    /// The Claude Code conversation open here, or the one offered on launch and not resumed
+    /// yet: what the next launch offers.
+    conversation: Option<session_file::Conversation>,
     /// The user looked at this pane since Claude last finished or asked.
     seen: bool,
 }
@@ -391,7 +394,8 @@ struct State {
     /// Multi-line paste waiting for Enter, since the app did not enable bracketed paste: (pane, text, lines).
     pending_paste: Option<(PaneId, String, usize)>,
     switcher: Option<Switcher>,
-    /// Commands to type into new panes once their shell is ready (or after a few seconds).
+    /// Text to type into new panes once their shell is ready (or after a few seconds); it
+    /// runs only if it ends in `\r`.
     startup: Vec<(PaneId, String, Instant)>,
     /// Number shown on the Dock icon.
     badge: usize,
@@ -516,7 +520,7 @@ impl State {
         };
         match session {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, conversation: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -3382,7 +3386,8 @@ impl State {
     /// (reading them is a syscall per pane).
     fn snapshot(&self, with_cwd: bool) -> session_file::Saved {
         let cwd = |id: PaneId| if with_cwd { self.panes.get(&id).and_then(|p| p.session.cwd()) } else { None };
-        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), ..session_file::capture(&self.tabs, cwd, self.sidebar, self.panel) }
+        let claude = |id: PaneId| self.panes.get(&id).and_then(|p| p.conversation.clone());
+        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), ..session_file::capture(&self.tabs, cwd, claude, self.sidebar, self.panel) }
     }
 
     fn save_session(&self) {
@@ -3394,7 +3399,7 @@ impl State {
 
     /// Rebuild the saved tabs, one new shell per pane. False when there was
     /// nothing usable to restore.
-    fn restore_session(&mut self, saved: session_file::Saved, tabs: Tabs, panes: Vec<(PaneId, Option<PathBuf>)>) -> bool {
+    fn restore_session(&mut self, saved: session_file::Saved, tabs: Tabs, panes: Vec<session_file::RestoredPane>) -> bool {
         if tabs.list.is_empty() {
             return false;
         }
@@ -3404,12 +3409,19 @@ impl State {
         let active_id = tabs.active().id;
         self.tabs = tabs;
         let mut banner = true;
-        for (id, cwd) in panes {
+        for (id, cwd, conversation) in panes {
             // spawn_pane lays out the active tab, so visit each pane's tab.
             let Some(t) = self.tabs.list.iter().position(|t| t.root.contains(id)) else { continue };
             self.tabs.active = t;
             if self.spawn_pane(id, banner, cwd) {
                 banner = false;
+                // Typed without Enter: the user decides which ones to resume.
+                if let Some(command) = conversation.as_ref().and_then(|c| c.resume_command()) {
+                    self.startup.push((id, command, Instant::now() + Duration::from_secs(5)));
+                }
+                if let Some(p) = self.panes.get_mut(&id) {
+                    p.conversation = conversation;
+                }
             } else {
                 self.tabs.remove_pane(id);
             }
@@ -3507,7 +3519,7 @@ impl ApplicationHandler<UserEvent> for App {
                     })
                     .collect();
                 let mut banner = self.config.welcome;
-                for (id, cwd) in panes {
+                for (id, cwd, _) in panes {
                     let Some(&rect) = rects.get(id) else { continue };
                     let size = grid_size(rect, scale, cw, ch);
                     let text = banner.then(|| banner_text(&window, &self.config, &self.config.font.family, self.config.font.size, size.num_cols));
@@ -3754,8 +3766,12 @@ impl ApplicationHandler<UserEvent> for App {
                         pane.about = None;
                     }
                 }
-                pane.window = hook.window.or(pane.window);
+                if !hook.subagent {
+                    pane.window = hook.window.or(pane.window);
+                    pane.conversation = session_file::Conversation::follow(pane.conversation.take(), hook.transcript.clone(), hook.bypass);
+                }
                 if claude.is_none() {
+                    pane.conversation = None;
                     // The session ended (also on /clear): its numbers are not the next one's.
                     (pane.window, pane.context_tokens, pane.generated) = (None, None, None);
                 } else if let Some(path) = hook.transcript.clone() {
@@ -4408,7 +4424,8 @@ impl ApplicationHandler<UserEvent> for App {
                 st.window.request_redraw();
             }
         }
-        // New change tabs: type `claude` once zsh is at its prompt (it turns on bracketed paste there).
+        // New change tabs and restored conversations: type the command once zsh is at its
+        // prompt (it turns on bracketed paste there).
         if !st.startup.is_empty() {
             let panes = &st.panes;
             st.startup.retain(|(id, cmd, deadline)| {
