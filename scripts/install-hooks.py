@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Add Cardumen's Claude Code hooks to ~/.claude/settings.json (idempotent, keeps a backup).
+"""Add Cardumen's Claude Code hooks and status line to ~/.claude/settings.json
+(idempotent, keeps a backup).
 
-Each hook reports `<pane> <event>` to the Cardumen instance the session runs in,
-and does nothing outside Cardumen.
+Each hook reports `<pane> <event>` to the Cardumen instance the session runs in. The
+status line reports the plan's limits and then runs the one that was there before.
+Neither does anything outside Cardumen.
 """
 import json
 import shutil
@@ -29,11 +31,30 @@ def command(event: str) -> str:
     )
 
 
+# Reads the JSON once. The report goes in the background, with its output closed, so the
+# status line never waits for it.
+STATUS_LINE = (
+    f'J=$(cat); {{ [ -n "${MARK}" ] && {{ printf \'%s limits \' "$CARDUMEN_PANE"; printf \'%s\' "$J" | tr -d \'\\n\'; echo; }} '
+    f'| nc -U -w 1 "${MARK}"; }} >/dev/null 2>&1 & printf \'%s\' "$J" | {{ '
+)
+
+
+def install_status_line(settings: dict) -> bool:
+    """Wrap `statusLine.command`, keeping its other options; False when already done."""
+    line = settings.setdefault("statusLine", {"type": "command"})
+    previous = line.get("command") or ":"
+    if STATUS_LINE in previous:
+        return False
+    # The new line keeps the brace out of a comment that ends the previous command.
+    line["command"] = f"{STATUS_LINE}{previous}\n}}"
+    return True
+
+
 def main() -> None:
     path = Path.home() / ".claude/settings.json"
     settings = json.loads(path.read_text()) if path.exists() else {}
     hooks = settings.setdefault("hooks", {})
-    changed = False
+    changed = install_status_line(settings)
     for name, event in EVENTS.items():
         groups = hooks.setdefault(name, [])
         wanted = command(event)

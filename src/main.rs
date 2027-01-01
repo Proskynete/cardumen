@@ -8,6 +8,7 @@ mod font;
 mod fuzzy;
 mod input;
 mod layout;
+mod limits;
 mod links;
 mod markdown;
 mod menu;
@@ -394,6 +395,7 @@ struct State {
     pushes: HashMap<i64, (PaneId, Instant)>,
     /// The last push: where a text that replies to no push goes.
     last_push: Option<i64>,
+    limits: limits::Limits,
     /// (pane, state) already pushed: the delayed timer must not send them again.
     pushed: HashSet<(PaneId, Instant)>,
     /// When the chat last answered: pushes skip the delay for a while after.
@@ -702,7 +704,15 @@ impl State {
         // Footer: button to the usage dashboard.
         let footer = Rect { x: 8.0 * s, y: height - 44.0 * s, w: w - 16.0 * s, h: 34.0 * s };
         let hover = footer.contains(self.mouse.x as f32, self.mouse.y as f32);
-        out.push(Chrome::Rect { rect: Rect { x: 0.0, y: footer.y - 8.0 * s, w: w - s, h: s }, color: HAIRLINE });
+        // Above it, how much of the Claude plan's limits is used.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let limits = self.limits.lines(now);
+        let limits_h = if limits.is_empty() { 0.0 } else { 17.0 * s * limits.len() as f32 + 4.0 * s };
+        for (i, (text, warn)) in limits.into_iter().enumerate() {
+            let color = if warn { WARM } else { theme::MUTED };
+            out.push(label(18.0 * s, footer.y - limits_h + 17.0 * s * i as f32, text, Face::Sans, 11.5 * s, false, color, w - 36.0 * s));
+        }
+        out.push(Chrome::Rect { rect: Rect { x: 0.0, y: footer.y - 8.0 * s - limits_h, w: w - s, h: s }, color: HAIRLINE });
         if hover {
             out.push(Chrome::Round { rect: footer, radius: 8.0 * s, color: CARD });
         }
@@ -712,7 +722,7 @@ impl State {
         let key_w = self.fonts.run("⌘U", Face::Sans, 11.0 * s, false).width;
         out.push(label(footer.x + footer.w - 10.0 * s - key_w, fy + s, "⌘U".into(), Face::Sans, 11.0 * s, false, theme::MUTED, key_w + s));
         self.ui_hits.push((footer, UiHit::OpenUsage));
-        let height = footer.y - 12.0 * s;
+        let height = footer.y - 12.0 * s - limits_h;
 
         let focused = self.focused_id();
         let row_w = w - 16.0 * s;
@@ -3755,6 +3765,7 @@ impl ApplicationHandler<UserEvent> for App {
             prs: None,
             pushes: HashMap::new(),
             last_push: None,
+            limits: limits::Limits::default(),
             pushed: HashSet::new(),
             remote_at: None,
             comments: HashMap::new(),
@@ -3960,6 +3971,14 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 st.window.request_redraw();
+                return;
+            }
+            UserEvent::Limits(new) => {
+                let before = st.limits;
+                st.limits.merge(new);
+                if st.limits != before {
+                    st.window.request_redraw();
+                }
                 return;
             }
             UserEvent::Status(id, claude, hook) => {
@@ -4634,11 +4653,11 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let blinking = st.window_focused && st.focused().session.term.lock().cursor_style().blinking;
-        // Elapsed times in the sidebar change every minute; refresh twice a minute.
+        // Elapsed times in the sidebar change every minute, and limits expire; refresh twice a minute.
         let now = Instant::now();
         if now >= st.next_tick {
             st.next_tick = now + Duration::from_secs(30);
-            if st.sidebar && st.panes.values().any(|p| p.claude.is_some()) {
+            if st.sidebar && (st.limits != limits::Limits::default() || st.panes.values().any(|p| p.claude.is_some())) {
                 st.window.request_redraw();
             }
         }

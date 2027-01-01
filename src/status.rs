@@ -99,11 +99,19 @@ pub fn socket_path() -> PathBuf {
 
 /// Listen for hook lines and forward them to the event loop.
 pub fn listen(path: PathBuf, proxy: EventLoopProxy<UserEvent>) -> std::io::Result<()> {
-    serve(path, move |pane, state, hook| proxy.send_event(UserEvent::Status(pane, state, hook)).is_ok())
+    serve(path, move |event| proxy.send_event(event).is_ok())
+}
+
+/// A line from a hook, or from the status line, which never changes a pane's state.
+fn event(line: &str) -> Option<UserEvent> {
+    if let Some(limits) = crate::limits::parse(line) {
+        return Some(UserEvent::Limits(limits));
+    }
+    parse(line).map(|(pane, state, hook)| UserEvent::Status(pane, state, hook))
 }
 
 /// Accept connections and call `on_event` per valid line; stops when it returns false.
-fn serve(path: PathBuf, on_event: impl Fn(PaneId, Option<Claude>, Hook) -> bool + Send + 'static) -> std::io::Result<()> {
+fn serve(path: PathBuf, on_event: impl Fn(UserEvent) -> bool + Send + 'static) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
     // Owner only; $TMPDIR is already per-user, this is defence in depth.
@@ -111,8 +119,8 @@ fn serve(path: PathBuf, on_event: impl Fn(PaneId, Option<Claude>, Hook) -> bool 
     std::thread::Builder::new().name("status socket".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                if let Some((pane, state, hook)) = parse(&line)
-                    && !on_event(pane, state, hook) {
+                if let Some(event) = event(&line)
+                    && !on_event(event) {
                         return;
                     }
             }
@@ -182,7 +190,10 @@ mod tests {
     fn hook_command_reaches_socket() {
         let path = std::env::temp_dir().join(format!("cardumen-test-{}.sock", std::process::id()));
         let (tx, rx) = std::sync::mpsc::channel();
-        serve(path.clone(), move |pane, state, hook| tx.send((pane, state, hook)).is_ok()).unwrap();
+        serve(path.clone(), move |e| match e {
+            UserEvent::Status(pane, state, hook) => tx.send((pane, state, hook)).is_ok(),
+            _ => true,
+        }).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let hook = r#"[ -n "$CARDUMEN_SOCKET" ] && { printf '%s waiting ' "$CARDUMEN_PANE"; tr -d '\n'; echo; } | nc -U -w 1 "$CARDUMEN_SOCKET" >/dev/null 2>&1; exit 0"#;
         let mut child = std::process::Command::new("sh")
