@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/Proskynete/cardumen/compare/v0.6.0...v0.7.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **panel:** scroll what does not fit between its header and footer ([#74](https://github.com/Proskynete/cardumen/issues/74)) ([f658dc6](https://github.com/Proskynete/cardumen/commit/f658dc6947ba411dd111e81f2b84b5090b127afd))
+
 ## [0.6.0](https://github.com/Proskynete/cardumen/compare/v0.5.0...v0.6.0) (2027-01-01)
 
 
