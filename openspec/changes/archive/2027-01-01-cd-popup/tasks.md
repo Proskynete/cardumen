@@ -39,7 +39,7 @@
   - `pub const ROWS: usize = 8;`
   - `pub fn type_bytes(prefix: &str, name: &str) -> Vec<u8>`: `prefix.chars().count()` times `0x7f`, then `input::shell_escape(name)` and `/`.
 
-- [ ] **Step 1: Write the failing tests** at the bottom of `src/complete.rs` (`#[cfg(test)] mod tests`):
+- [x] **Step 1: Write the failing tests** at the bottom of `src/complete.rs` (`#[cfg(test)] mod tests`):
 
 ```rust
 fn names(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
@@ -75,19 +75,19 @@ fn type_bytes_backspaces_prefix_chars_and_escapes() {
 }
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `cargo test complete:: 2>&1 | tail -5`
 Expected: compile error, `candidates` and `type_bytes` not found.
 
-- [ ] **Step 3: Implement `ROWS`, `candidates`, `type_bytes` in `src/complete.rs`** with a module doc line (`//! Folder completion for cd: …`). Note `fuzzy::score("", _)` returns a score for every name; ranking with an empty prefix must still be name order, so sort by `(Reverse(score), name)` only when the prefix is non-empty.
+- [x] **Step 3: Implement `ROWS`, `candidates`, `type_bytes` in `src/complete.rs`** with a module doc line (`//! Folder completion for cd: …`). Note `fuzzy::score("", _)` returns a score for every name; ranking with an empty prefix must still be name order, so sort by `(Reverse(score), name)` only when the prefix is non-empty.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `cargo test complete:: 2>&1 | tail -5`
 Expected: `test result: ok. 4 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/complete.rs src/main.rs
@@ -105,7 +105,7 @@ git commit -m "✨ feat(complete): rank folders and the bytes that fill one in"
   - `pub fn parse_line(row: &str) -> Option<Request>`: `row` is the cursor row from column 0 to the cursor, already stripped of wide-char spacers. Rules: trailing spaces are kept (they decide the empty-partial case); split on spaces; if the row ends with a space, the last word must be one of `cd`/`z`/`pushd` and the request is `{dir: "", prefix: "", start_col: row.chars().count()}`; else the second-to-last word must be one of those, and the last word is the partial (`dir`/`prefix` split at its last `/`). A `\ ` inside the partial keeps the word together (walk backwards: a space preceded by `\` does not end the word).
   - `pub fn resolve(dir: &str, cwd: &std::path::Path, home: &std::path::Path) -> std::path::PathBuf`: `""` → `cwd`; `~` or `~/…` → `home` joined; absolute stays; relative joins `cwd`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
@@ -146,19 +146,19 @@ fn resolve_dirs() {
 }
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `cargo test complete:: 2>&1 | tail -5`
 Expected: compile error, `parse_line`/`Request`/`resolve` not found.
 
-- [ ] **Step 3: Implement `Request`, `parse_line`, `resolve`** in `src/complete.rs`. `parse_line` works on `Vec<char>` so `start_col` counts chars, not bytes.
+- [x] **Step 3: Implement `Request`, `parse_line`, `resolve`** in `src/complete.rs`. `parse_line` works on `Vec<char>` so `start_col` counts chars, not bytes.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `cargo test complete:: 2>&1 | tail -5`
 Expected: `8 passed`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/complete.rs
@@ -176,7 +176,7 @@ git commit -m "✨ feat(complete): read the cd request from the cursor row"
   - `pub fn in_foreground(pid: u32) -> bool` in `src/session.rs`: `proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &mut libc::proc_bsdinfo, size)`; true iff the call fills `size` bytes and `info.pbi_pgid == info.e_tpgid`. Same SAFETY comment style as `cwd_of`.
   - `pub fn cursor_row<L: alacritty_terminal::event::EventListener>(term: &alacritty_terminal::Term<L>) -> Option<String>` in `src/complete.rs`: `None` if `term.mode()` contains `TermMode::ALT_SCREEN` or `term.grid().display_offset() != 0`; else the chars of `grid[cursor.point.line]` from column 0 to `cursor.point.column` (exclusive), skipping cells flagged `WIDE_CHAR_SPACER | LEADING_WIDE_CHAR_SPACER`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `src/session.rs` tests (they already spawn real shells; use the `start`/`ready`/`wait` helpers):
 
@@ -205,19 +205,19 @@ fn cursor_row_reads_up_to_the_cursor_skipping_spacers() {
 }
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `cargo test in_foreground cursor_row 2>&1 | tail -5`
 Expected: compile errors for the two missing functions.
 
-- [ ] **Step 3: Implement `in_foreground` and `cursor_row`.**
+- [x] **Step 3: Implement `in_foreground` and `cursor_row`.**
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `cargo test session:: complete:: 2>&1 | tail -5`
 Expected: all pass (the session tests take a few seconds).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/session.rs src/complete.rs
@@ -237,15 +237,15 @@ git commit -m "✨ feat(complete): foreground check and cursor-row reader"
   - `fn refresh_popup(&mut self)`: called at the top of the non-usage `RedrawRequested` branch (before `chrome()`), only for the focused pane. Computes the new `Option<Popup>`: `None` unless the pane has `claude.is_none()`, `cursor_row` is `Some`, `parse_line` is `Some`, `popup_dismissed != Some(prefix)`, `in_foreground(pid)`, and `candidates` over `read_dir(resolve(dir, cwd, home))` entries whose `metadata().is_dir()` is non-empty. Keeps `sel` and `rows` when the new `request` equals the old one. Clears `popup_dismissed` when the prefix changes.
   - `fn popup_fill(&mut self, i: usize)`: writes `type_bytes(&request.prefix, &items[i])` to the focused session, sets `popup = None`, `reset_blink`, `request_redraw`.
 
-- [ ] **Step 1: Add the state and `refresh_popup`**, and call `st.refresh_popup();` as the first line of the non-usage `RedrawRequested` branch, before `let chrome = st.chrome();`.
+- [x] **Step 1: Add the state and `refresh_popup`**, and call `st.refresh_popup();` as the first line of the non-usage `RedrawRequested` branch, before `let chrome = st.chrome();`.
 
-- [ ] **Step 2: Add `popup_fill`.**
+- [x] **Step 2: Add `popup_fill`.**
 
 - [ ] **Step 3: Check by hand**
 
 Run: `cargo run` then in a pane type `cd ` and, in a debug print or the next task's chrome, confirm `popup.items` lists visible folders; type `.` and confirm hidden ones. Run `vim`, type `cd `, confirm `popup` stays `None`. (If Task 5 is done in the same session, verify visually instead.)
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/main.rs
@@ -264,7 +264,7 @@ git commit -m "✨ feat(nav): cd popup state refreshed from the cursor row"
   - `fn popup_chrome(&mut self) -> Vec<Chrome>`: empty when `popup` is `None` or an overlay/usage view is open. Box at `x = origin.x + anchor.0 * cell_w`, `y = origin.y + (anchor.1 + 1) * cell_h`, `row_h = 28 * s`, `h = rows * row_h + 8 * s`, `w = max(140 * s, widest name run + 56 * s)`, clamped so the box stays inside the pane rect (shift left; place above the cursor row when it does not fit below). Each row: folder glyph `""` (nf-fa-folder) in `Face::Mono` at `x + 10 * s`, the name at `x + 30 * s` in `Face::Sans` 13 px, then `/` in `MUTED`. Selected row gets a `Chrome::Round` in `SELECTED`. Stores the row rects in `popup.rows`.
   - `fn popup_key(&mut self, key: &Key) -> bool`: returns true when consumed. Table: `sel == None`: Tab → `popup_fill(0)`, true; ↓ → `sel = Some(0)`, true; else false. `sel == Some(i)`: ↑ → `Some(i-1)` or `None` at 0; ↓ → `min(i+1, n-1)`; Enter/Tab → `popup_fill(i)`; Esc → `popup_dismissed = Some(prefix)`, `popup = None`; any other key → `sel = None` and false (the key goes on to the shell). Every true path calls `request_redraw`.
 
-- [ ] **Step 1: Write the failing test** for the key table as a pure function so it is testable without a window: factor the table into `complete::next_sel(sel: Option<usize>, n: usize, key: PopupKey) -> SelStep` with `#[derive(Clone, Copy, PartialEq, Eq, Debug)] enum PopupKey { Up, Down, Enter, Tab, Esc, Other }` and `#[derive(PartialEq, Eq, Debug)] enum SelStep { Select(Option<usize>), Fill(usize), Dismiss, Pass }`:
+- [x] **Step 1: Write the failing test** for the key table as a pure function so it is testable without a window: factor the table into `complete::next_sel(sel: Option<usize>, n: usize, key: PopupKey) -> SelStep` with `#[derive(Clone, Copy, PartialEq, Eq, Debug)] enum PopupKey { Up, Down, Enter, Tab, Esc, Other }` and `#[derive(PartialEq, Eq, Debug)] enum SelStep { Select(Option<usize>), Fill(usize), Dismiss, Pass }`:
 
 ```rust
 #[test]
@@ -282,19 +282,19 @@ fn key_table() {
 }
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `cargo test key_table 2>&1 | tail -3`
 Expected: compile error.
 
-- [ ] **Step 3: Implement `next_sel`** in `src/complete.rs`; `popup_key` in `main.rs` maps `Key` → `PopupKey` (Tab, ArrowUp, ArrowDown, Enter, Escape, else Other; any key with Cmd held is `Other` so shortcuts keep working) and applies the `SelStep` (`Pass` with `Other` also sets `sel = None`).
+- [x] **Step 3: Implement `next_sel`** in `src/complete.rs`; `popup_key` in `main.rs` maps `Key` → `PopupKey` (Tab, ArrowUp, ArrowDown, Enter, Escape, else Other; any key with Cmd held is `Other` so shortcuts keep working) and applies the `SelStep` (`Pass` with `Other` also sets `sel = None`).
 
-- [ ] **Step 4: Run test**
+- [x] **Step 4: Run test**
 
 Run: `cargo test key_table 2>&1 | tail -3`
 Expected: `1 passed`
 
-- [ ] **Step 5: Wire it.** In the key handler, after the `st.overlay()` block and before `st.shortcut(...)`: `if st.popup.is_some() && st.popup_key(&event.logical_key) { return; }`. In `MouseInput`, after the switcher block: if pressed and a `popup.rows` rect contains `(x, y)`, `popup_fill(i)` and return. In `RedrawRequested`: `let mut overlay = st.switcher_chrome(); overlay.extend(st.popup_chrome());`.
+- [x] **Step 5: Wire it.** In the key handler, after the `st.overlay()` block and before `st.shortcut(...)`: `if st.popup.is_some() && st.popup_key(&event.logical_key) { return; }`. In `MouseInput`, after the switcher block: if pressed and a `popup.rows` rect contains `(x, y)`, `popup_fill(i)` and return. In `RedrawRequested`: `let mut overlay = st.switcher_chrome(); overlay.extend(st.popup_chrome());`.
 
 - [ ] **Step 6: Check by hand** (`cargo run`, a pane in `~`):
   - `cd ` → box lists visible folders under the cursor; `.` → hidden ones; `dsk` → `Desktop/` first.
@@ -305,9 +305,9 @@ Expected: `1 passed`
   - In `vim` or Claude Code, type `cd ` → no box.
   - `scripts/budget.sh` passes.
 
-- [ ] **Step 7: README** shortcut table, one row: `| Tab, ↓/↑, Enter, Esc | completar carpetas al escribir \`cd \` (Tab: la primera; ↓ elige, Esc cierra) |`.
+- [x] **Step 7: README** shortcut table, one row: `| Tab, ↓/↑, Enter, Esc | completar carpetas al escribir \`cd \` (Tab: la primera; ↓ elige, Esc cierra) |`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/main.rs src/complete.rs README.md
@@ -316,6 +316,6 @@ git commit -m "✨ feat(nav): folder popup under the cursor for cd"
 
 ### Task 6: Verify and finish
 
-- [ ] `cargo test 2>&1 | tail -3` → all pass; `cargo clippy 2>&1 | tail -3` → no warnings.
-- [ ] `scripts/budget.sh` → passes.
-- [ ] Mark the boxes in this file, then follow `openspec-archive-change` when merged.
+- [x] `cargo test 2>&1 | tail -3` → all pass; `cargo clippy 2>&1 | tail -3` → no warnings.
+- [x] `scripts/budget.sh` → passes.
+- [x] Mark the boxes in this file, then follow `openspec-archive-change` when merged.
