@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/Proskynete/cardumen/compare/v0.5.0...v0.6.0) (2027-01-01)
+
+
+### 🚀 Novedades
+
+* **limits:** keep the last limits across a relaunch ([#72](https://github.com/Proskynete/cardumen/issues/72)) ([babd7e0](https://github.com/Proskynete/cardumen/commit/babd7e0ee5303b61adf18a75fcdabd5851580182))
+
 ## [0.5.0](https://github.com/Proskynete/cardumen/compare/v0.4.0...v0.5.0) (2027-01-01)
 
 
