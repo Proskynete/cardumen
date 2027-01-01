@@ -86,11 +86,15 @@ Context SHALL be computed off the UI thread. `git` runs SHALL be limited to one 
 - **THEN** no child processes are started
 
 ### Requirement: Context and tokens of the session
-For a pane with a Claude Code session, the system SHALL compute the context in use as the input, cache-read and cache-creation tokens of the last assistant reply in its transcript. It SHALL also compute the tokens generated as the sum of output tokens over every reply of that transcript, each reply counted once. The panel SHALL show "Contexto <k> de <window> · <pct>% · <k> generados" under the model, with a thin bar that is warm at 80% or more. The sidebar row SHALL append "· <pct>%" to its status line. The window SHALL be `context_window` from the config when set. Otherwise it SHALL be the size reported by Claude Code's hooks or, without it, 200,000 tokens, or 1,000,000 when the context in use exceeds 200,000; and when that size is above 400,000 and the context in use is not, it SHALL be 400,000, near which Claude Code compacts by default. A size reported from inside a subagent SHALL be ignored, since it is the one of its own model. When the session ends, its context and tokens SHALL be dropped. Values SHALL update whenever the transcript is read after a hook. Reading SHALL be incremental: only bytes added since the last read are parsed for the sum.
+For a pane with a Claude Code session, the system SHALL compute the context in use as the input, cache-read and cache-creation tokens of the last assistant reply in its transcript. It SHALL also compute the tokens generated as the sum of output tokens over every reply of that transcript, each reply counted once. The panel SHALL show "Contexto <k> de <window> · <pct>% · <k> generados", with a thin bar that is warm at 80% or more, in a footer fixed at the bottom of the panel: it stays there in both Resumen and Cambios, and outside a git repository. What does not fit above the footer SHALL be covered by it and SHALL NOT take clicks. The sidebar row SHALL append "· <pct>%" to its status line. The window SHALL be `context_window` from the config when set. Otherwise it SHALL be the size reported by Claude Code's hooks or, without it, 200,000 tokens, or 1,000,000 when the context in use exceeds 200,000; and when that size is above 400,000 and the context in use is not, it SHALL be 400,000, near which Claude Code compacts by default. A size reported from inside a subagent SHALL be ignored, since it is the one of its own model. When the session ends, its context and tokens SHALL be dropped. Values SHALL update whenever the transcript is read after a hook. Reading SHALL be incremental: only bytes added since the last read are parsed for the sum.
 
 #### Scenario: Mid session
 - **WHEN** the hooks report a window of 200,000, the last reply used 100,000 input-side tokens and the session generated 48,000 output tokens
 - **THEN** the panel shows "Contexto 100k de 200k · 50% · 48k generados" and the sidebar shows "· 50%"
+
+#### Scenario: Window too short for the panel
+- **WHEN** the summary is taller than the room above the footer
+- **THEN** the context and the limits stay whole at the bottom, and the summary is cut above them
 
 #### Scenario: Model with a 1M window
 - **WHEN** the hooks report a window of 1,000,000 and the context in use is 180,000
