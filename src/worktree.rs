@@ -182,24 +182,30 @@ fn check(repo: &Path, w: &Listed, all: &[Listed]) -> Result<Vec<String>, String>
     Ok(ignored)
 }
 
-/// Branch and last commit of each PR in a `gh pr list` array.
-fn heads(json: &str) -> HashSet<(String, String)> {
+/// Branch and last commit of each PR/MR in a `gh pr list` or `glab mr list` array.
+fn heads(json: &str, branch: &str, commit: &str) -> HashSet<(String, String)> {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
     let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
-    v.as_array().into_iter().flatten().filter_map(|p| Some((text(&p["headRefName"])?, text(&p["headRefOid"])?))).collect()
+    v.as_array().into_iter().flatten().filter_map(|p| Some((text(&p[branch])?, text(&p[commit])?))).collect()
 }
 
-/// Worktrees of `repo` that can be removed: their last commit is the one a merged PR had.
-/// Squash merges leave no trace in `main`, so only GitHub knows. Empty when `gh` fails.
+/// Worktrees of `repo` that can be removed: their last commit is the one a merged PR/MR had.
+/// Squash merges leave no trace in `main`, so only GitHub or GitLab knows. Empty when `gh`
+/// or `glab` fails.
 pub fn merged(repo: &Path) -> Vec<Merged> {
     let any = listed(repo).is_ok_and(|all| all.iter().any(|w| ours(repo, w)));
     let remote = || git(repo, &["remote", "get-url", "origin"]).unwrap_or_default();
-    if !any || context::provider(&remote()) != Some(context::Provider::GitHub) {
+    if !any {
         return vec![];
     }
-    // shortcut: the last 100 merged PRs; an older one leaves its worktree out of the list.
-    let out = context::run("gh", &["pr", "list", "--state", "merged", "--limit", "100", "--json", "headRefName,headRefOid"], repo, Duration::from_secs(15));
-    out.map(|json| removable(repo, &heads(&json))).unwrap_or_default()
+    // shortcut: the last 100 merged ones; an older one leaves its worktree out of the list.
+    let (tool, args, branch, commit): (_, &[&str], _, _) = match context::provider(&remote()) {
+        Some(context::Provider::GitHub) => ("gh", &["pr", "list", "--state", "merged", "--limit", "100", "--json", "headRefName,headRefOid"], "headRefName", "headRefOid"),
+        Some(context::Provider::GitLab) => ("glab", &["mr", "list", "--merged", "--per-page", "100", "-F", "json"], "source_branch", "sha"),
+        None => return vec![],
+    };
+    let out = context::run(tool, args, repo, Duration::from_secs(15));
+    out.map(|json| removable(repo, &heads(&json, branch, commit))).unwrap_or_default()
 }
 
 fn removable(repo: &Path, merged: &HashSet<(String, String)>) -> Vec<Merged> {
@@ -356,8 +362,10 @@ mod tests {
     #[test]
     fn merged_pr_heads() {
         let json = r#"[{"headRefName":"a","headRefOid":"1"},{"headRefName":"b"}]"#;
-        assert_eq!(heads(json), HashSet::from([("a".to_string(), "1".to_string())]));
-        assert!(heads("no json").is_empty());
+        assert_eq!(heads(json, "headRefName", "headRefOid"), HashSet::from([("a".to_string(), "1".to_string())]));
+        assert!(heads("no json", "headRefName", "headRefOid").is_empty());
+        let gitlab = r#"[{"iid":7,"source_branch":"b","sha":"2","squash_commit_sha":"3","merge_commit_sha":"4"}]"#;
+        assert_eq!(heads(gitlab, "source_branch", "sha"), HashSet::from([("b".to_string(), "2".to_string())]));
     }
 
     #[test]
