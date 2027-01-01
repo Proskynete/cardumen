@@ -27,6 +27,10 @@ pub enum UserEvent {
     Preview(std::path::PathBuf, Option<(u32, u32, Vec<u8>)>),
     /// `worktree::ensure` finished for this change: its directory, or git's error.
     Worktree(String, Result<std::path::PathBuf, String>),
+    /// Merged worktrees of this repository that can be removed.
+    Merged(std::path::PathBuf, Vec<crate::worktree::Merged>),
+    /// `worktree::remove` finished for this branch.
+    Cleaned(String, Result<(), String>),
     /// The PR/MR dashboard's lists, for the focused directory they were loaded for.
     Prs(Option<std::path::PathBuf>, crate::prs::Range, Box<crate::prs::Dashboard>),
     /// A dashboard row stayed selected for a moment: fetch its details (by URL).
@@ -187,6 +191,18 @@ pub fn cwd_of(pid: u32) -> Option<PathBuf> {
         let path = std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast());
         Some(PathBuf::from(path.to_string_lossy().into_owned()))
     }
+}
+
+/// Current directories of every process we can ask about.
+pub fn all_cwds() -> Vec<PathBuf> {
+    // Room for processes born meanwhile.
+    // SAFETY: with no buffer it only returns the number of processes.
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) }.max(0) as usize + 64;
+    let mut pids = vec![0i32; n];
+    // SAFETY: fills at most the given bytes of a buffer we own.
+    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (n * size_of::<i32>()) as i32) };
+    pids.truncate(got.max(0) as usize);
+    pids.into_iter().filter_map(|p| cwd_of(p as u32)).collect()
 }
 
 impl<L: EventListener> Drop for Session<L> {

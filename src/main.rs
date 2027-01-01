@@ -236,6 +236,17 @@ struct Switcher {
     changes: Vec<String>,
     /// A change being started, and git's error if it failed.
     starting: Option<(String, Option<String>)>,
+    /// Worktrees whose PR is merged, looked up on open, and the branch being cleaned up.
+    merged: Vec<worktree::Merged>,
+    cleaning: Option<(String, Cleaning)>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Cleaning {
+    /// Waiting for Enter.
+    Confirm,
+    Running,
+    Failed(String),
 }
 
 #[derive(Clone)]
@@ -243,6 +254,8 @@ enum Target {
     Tab(usize),
     /// An OpenSpec change with no tab yet: start it in its worktree.
     Change(String),
+    /// Remove this branch and its worktree: its PR is merged.
+    Clean(String),
 }
 
 /// A quick-switcher row.
@@ -2634,7 +2647,14 @@ impl State {
                 let sel = if self.tabs.active < SWITCHER_ROWS { self.tabs.active } else { 0 };
                 let repo = self.focused().session.cwd().and_then(|d| worktree::main_root(&d));
                 let changes = repo.as_deref().map(worktree::changes).unwrap_or_default();
-                Some(Switcher { query: String::new(), sel, rows: vec![], repo, changes, starting: None })
+                if let Some(repo) = repo.clone() {
+                    let proxy = self.proxy.clone();
+                    let _ = std::thread::Builder::new().name("merged".into()).spawn(move || {
+                        let merged = worktree::merged(&repo);
+                        let _ = proxy.send_event(UserEvent::Merged(repo, merged));
+                    });
+                }
+                Some(Switcher { query: String::new(), sel, rows: vec![], repo, changes, starting: None, merged: vec![], cleaning: None })
             }
             _ => None,
         };
@@ -2670,6 +2690,15 @@ impl State {
                 .collect();
             new.sort_by_key(|(score, _)| -score);
             scored.extend(new);
+            // Last, worktrees to clean up.
+            let clean = sw.merged.iter().filter_map(|m| {
+                let title = format!("Limpiar · {}", m.branch);
+                let score = fuzzy::score(query, &format!("{title} {project}"))?;
+                Some((score, SwitchItem { title, project: project.clone(), waiting: false, target: Target::Clean(m.branch.clone()) }))
+            });
+            let mut clean: Vec<(i32, SwitchItem)> = clean.collect();
+            clean.sort_by_key(|(score, _)| -score);
+            scored.extend(clean);
         }
         scored.into_iter().map(|(_, item)| item).take(SWITCHER_ROWS).collect()
     }
@@ -2687,6 +2716,51 @@ impl State {
             let result = worktree::ensure(&repo, &change);
             let _ = proxy.send_event(UserEvent::Worktree(change, result));
         });
+    }
+
+    /// Remove a merged worktree off the UI thread; `UserEvent::Cleaned` tells how it went.
+    fn clean_worktree(&mut self, branch: String) {
+        let Some(sw) = self.switcher.as_mut() else { return };
+        let (Some(repo), Some(m)) = (sw.repo.clone(), sw.merged.iter().find(|m| m.branch == branch).cloned()) else { return };
+        sw.cleaning = Some((branch.clone(), Cleaning::Running));
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("clean".into()).spawn(move || {
+            let _ = proxy.send_event(UserEvent::Cleaned(branch, worktree::remove(&repo, &m)));
+        });
+    }
+
+    /// Lines under the row being cleaned up: what goes away, or why it did not. Up to `max_w` wide.
+    fn cleaning_lines(&mut self, px: f32, max_w: f32) -> Vec<String> {
+        let Some((sw, (branch, state))) = self.switcher.as_ref().and_then(|sw| Some((sw, sw.cleaning.as_ref()?))) else { return vec![] };
+        let text = match state {
+            Cleaning::Running => return vec![],
+            Cleaning::Failed(e) => format!("No se borró: {e}"),
+            Cleaning::Confirm => {
+                let ignored = sw.merged.iter().find(|m| m.branch == *branch).map(|m| m.ignored.as_slice()).unwrap_or_default();
+                // Files come first, so it is folders that are left out of a long list.
+                let more = ignored.len().saturating_sub(12);
+                let mut names = ignored[..ignored.len() - more].join(", ");
+                if more > 0 {
+                    names.push_str(&format!(" y {more} más"));
+                }
+                let also = if names.is_empty() { String::new() } else { format!("\nTambién se borran: {names}") };
+                format!("Borra .claude/worktrees/{branch} y la rama local {branch}{also}")
+            }
+        };
+        let mut lines = vec![];
+        for part in text.lines() {
+            let mut line = String::new();
+            for word in part.split(' ') {
+                let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                if !line.is_empty() && self.fonts.run(&longer, Face::Sans, px, false).width > max_w {
+                    lines.push(std::mem::replace(&mut line, word.to_string()));
+                } else {
+                    line = longer;
+                }
+            }
+            lines.push(line);
+        }
+        lines
     }
 
     /// A new tab in `dir` named `name` that runs `command`, if any, once its shell is ready.
@@ -2714,14 +2788,33 @@ impl State {
                 self.jump_to(self.tabs.list[tab].focused);
             }
             Some(Target::Change(change)) => self.start_change(change),
+            // Only asks: Enter on the row that is asking confirms (see `switcher_key`).
+            Some(Target::Clean(branch)) => {
+                if let Some(sw) = self.switcher.as_mut().filter(|sw| !matches!(sw.cleaning, Some((_, Cleaning::Running)))) {
+                    sw.sel = i;
+                    sw.cleaning = Some((branch, Cleaning::Confirm));
+                }
+            }
             None => {}
         }
     }
 
     /// Switcher keys; nothing reaches the pane while it is open.
     fn switcher_key(&mut self, key: &Key, text: Option<&str>) {
-        let n = self.switcher_items().len();
+        let items = self.switcher_items();
+        let n = items.len();
         let Some(sw) = self.switcher.as_mut() else { return };
+        if let Some((branch, Cleaning::Confirm)) = sw.cleaning.clone() {
+            sw.cleaning = None;
+            self.window.request_redraw();
+            // The question must still be on the selected row.
+            let asking = items.get(sw.sel).is_some_and(|i| matches!(&i.target, Target::Clean(b) if *b == branch));
+            match key {
+                Key::Named(NamedKey::Enter) if asking => return self.clean_worktree(branch),
+                Key::Named(NamedKey::Escape) => return,
+                _ => {}
+            }
+        }
         match key {
             Key::Named(NamedKey::ArrowUp) => sw.sel = sw.sel.saturating_sub(1),
             Key::Named(NamedKey::ArrowDown) => sw.sel = (sw.sel + 1).min(n.saturating_sub(1)),
@@ -2752,7 +2845,12 @@ impl State {
         let area = self.content_rect();
         let w = (520.0 * s).min(area.w - 40.0 * s);
         let (field_h, row_h) = (40.0 * s, 32.0 * s);
-        let h = field_h + 12.0 * s + row_h * items.len().max(1) as f32;
+        let (note_px, note_h) = (12.0 * s, 18.0 * s);
+        let notes = self.cleaning_lines(note_px, w - 46.0 * s);
+        let cleaning = self.switcher.as_ref().and_then(|sw| sw.cleaning.clone());
+        let is_cleaning = |item: &SwitchItem| matches!((&item.target, &cleaning), (Target::Clean(b), Some((c, _))) if b == c);
+        let notes_h = if items.iter().any(is_cleaning) { note_h * notes.len() as f32 + 6.0 * s } else { 0.0 };
+        let h = field_h + 12.0 * s + row_h * items.len().max(1) as f32 + notes_h;
         let (x, y) = (area.x + (area.w - w) / 2.0, area.y + 24.0 * s);
         out.push(Chrome::Round { rect: Rect { x: x - s, y: y - s, w: w + 2.0 * s, h: h + 2.0 * s }, radius: 13.0 * s, color: HAIRLINE });
         out.push(Chrome::Round { rect: Rect { x, y, w, h }, radius: 12.0 * s, color: PANEL });
@@ -2773,7 +2871,8 @@ impl State {
             out.push(label(x + 16.0 * s, ry + (row_h - px * 1.3) / 2.0, "Sin resultados".into(), Face::Sans, px, false, theme::MUTED, w - 32.0 * s));
         }
         for (i, item) in items.iter().enumerate() {
-            let row = Rect { x: x + 6.0 * s, y: ry, w: w - 12.0 * s, h: row_h };
+            let extra = if is_cleaning(item) { notes_h } else { 0.0 };
+            let row = Rect { x: x + 6.0 * s, y: ry, w: w - 12.0 * s, h: row_h + extra };
             if i == sel {
                 out.push(Chrome::Round { rect: row, radius: 8.0 * s, color: CARD });
             }
@@ -2785,14 +2884,24 @@ impl State {
             // A change being started shows "creando…" or git's error instead of the project.
             let note = match (&item.target, &starting) {
                 (Target::Change(c), Some((sc, err))) if c == sc => Some(err.clone().map_or(("creando…".to_string(), theme::MUTED), |e| (e, WARM))),
+                (Target::Clean(_), _) if is_cleaning(item) => match &cleaning {
+                    Some((_, Cleaning::Confirm)) => Some(("⏎ borra · Esc cancela".to_string(), WARM)),
+                    Some((_, Cleaning::Running)) => Some(("Limpiando…".to_string(), theme::MUTED)),
+                    _ => None,
+                },
                 _ => None,
             };
             let (right, rcolor) = note.unwrap_or((item.project.clone(), theme::MUTED));
             let pw = self.fonts.run(&right, Face::Sans, 12.0 * s, false).width.min(w * 0.5);
             out.push(label(x + 30.0 * s, ty, item.title.clone(), Face::Sans, px, i == sel, theme::FOREGROUND, w - pw - 60.0 * s));
             out.push(label(x + w - 16.0 * s - pw, ty + s, right, Face::Sans, 12.0 * s, false, rcolor, pw + s));
+            if is_cleaning(item) {
+                for (n, line) in notes.iter().enumerate() {
+                    out.push(label(x + 30.0 * s, ry + row_h + note_h * n as f32, line.clone(), Face::Sans, note_px, false, WARM, w - 46.0 * s));
+                }
+            }
             rows.push(row);
-            ry += row_h;
+            ry += row_h + extra;
         }
         if let Some(sw) = self.switcher.as_mut() {
             sw.rows = rows;
@@ -3704,6 +3813,23 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
+            UserEvent::Merged(repo, merged) => {
+                if let Some(sw) = st.switcher.as_mut().filter(|sw| sw.repo.as_ref() == Some(&repo)) {
+                    sw.merged = merged;
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            UserEvent::Cleaned(branch, result) => {
+                if let Some(sw) = st.switcher.as_mut().filter(|sw| sw.cleaning.as_ref().is_some_and(|(b, _)| *b == branch)) {
+                    sw.cleaning = result.err().map(|e| (branch.clone(), Cleaning::Failed(e)));
+                    if sw.cleaning.is_none() {
+                        sw.merged.retain(|m| m.branch != branch);
+                    }
+                    st.window.request_redraw();
+                }
+                return;
+            }
             UserEvent::Preview(path, img) => {
                 if let (Some(p), Some((w, h, rgba))) = (st.preview.as_mut().filter(|p| p.path == path), img) {
                     p.size = Some((w, h));
@@ -4050,6 +4176,10 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 if st.switcher.is_some() {
+                    // Holding Enter must not answer the question it just opened.
+                    if event.repeat && event.logical_key == Key::Named(NamedKey::Enter) {
+                        return;
+                    }
                     st.switcher_key(&event.logical_key, event.text.as_deref());
                     return;
                 }
