@@ -1,31 +1,18 @@
 //! How much of each agent's plan is used.
 //!
-//! Every agent reports its limits in its own format, and `Agent` adapts it to `Limits`, the
-//! only thing the rest of the app knows. Another agent is a variant here: its entry in `ALL`
-//! and its arms in the methods below, which the compiler asks for.
+//! Every agent reports its limits in its own format, and the methods of `Agent` here adapt it
+//! to `Limits`, the only thing the rest of the app knows.
 
 use serde::{Deserialize, Serialize};
+
+use crate::agent::Agent;
 
 /// From this percentage of a limit on, it shows warm and with its reset time.
 const WARN: u8 = 80;
 /// The reset time of one window can vary a little between reports.
 const SAME_WINDOW: i64 = 60;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Agent {
-    Claude,
-}
-
 impl Agent {
-    const ALL: [Agent; 1] = [Agent::Claude];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude",
-        }
-    }
-
     /// The word that marks its reports on the socket: `<pane id> <event> <json>`.
     fn event(self) -> &'static str {
         match self {

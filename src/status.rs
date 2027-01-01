@@ -7,11 +7,13 @@ use std::time::Instant;
 
 use winit::event_loop::EventLoopProxy;
 
+use crate::agent::Agent;
 use crate::layout::PaneId;
 use crate::session::UserEvent;
 
+/// What an agent's session is doing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Claude {
+pub enum Phase {
     Working,
     Waiting,
     Done,
@@ -20,12 +22,12 @@ pub enum Claude {
 /// `Some(None)` ends the session; `None` means an unknown event (ignored).
 /// `start` (SessionStart) counts as idle: it also fires after a compaction, when a
 /// turn may still be running, so the caller keeps a known state over it.
-pub fn transition(event: &str) -> Option<Option<Claude>> {
+pub fn transition(event: &str) -> Option<Option<Phase>> {
     Some(match event {
-        "start" => Some(Claude::Done),
-        "prompt" | "tool" => Some(Claude::Working),
-        "waiting" => Some(Claude::Waiting),
-        "stop" => Some(Claude::Done),
+        "start" => Some(Phase::Done),
+        "prompt" | "tool" => Some(Phase::Working),
+        "waiting" => Some(Phase::Waiting),
+        "stop" => Some(Phase::Done),
         "end" => None,
         _ => return None,
     })
@@ -50,15 +52,15 @@ pub struct Hook {
 }
 
 /// Parse `<pane id> <event> [<hook json>]`.
-pub fn parse(line: &str) -> Option<(PaneId, Option<Claude>, Hook)> {
+pub fn parse(line: &str) -> Option<(PaneId, Option<Phase>, Hook)> {
     let mut parts = line.trim().splitn(3, ' ');
     let pane = parts.next()?.parse().ok()?;
     let event = parts.next()?.trim();
     let state = transition(event)?;
     let json: Option<serde_json::Value> = parts.next().and_then(|j| serde_json::from_str(j).ok());
     let mut hook = json.map_or_else(Hook::default, |v| Hook {
-        ask: (state == Some(Claude::Waiting)).then(|| crate::context::permission_summary(&v)).flatten(),
-        about: (state == Some(Claude::Waiting)).then(|| crate::notify::about(&v)).flatten(),
+        ask: (state == Some(Phase::Waiting)).then(|| crate::context::permission_summary(&v)).flatten(),
+        about: (state == Some(Phase::Waiting)).then(|| crate::notify::about(&v)).flatten(),
         transcript: v["transcript_path"].as_str().map(PathBuf::from),
         window: v["context_window"]["context_window_size"].as_u64(),
         bypass: v["permission_mode"].as_str().map(|m| m == "bypassPermissions"),
@@ -71,7 +73,8 @@ pub fn parse(line: &str) -> Option<(PaneId, Option<Claude>, Hook)> {
 
 #[derive(Clone, Copy)]
 pub struct State {
-    pub claude: Claude,
+    pub agent: Agent,
+    pub phase: Phase,
     pub since: Instant,
 }
 
@@ -163,12 +166,12 @@ mod tests {
     #[test]
     fn parses_lines() {
         let none = Hook::default();
-        assert_eq!(parse("3 waiting\n"), Some((3, Some(Claude::Waiting), none.clone())));
-        assert_eq!(parse("12 prompt"), Some((12, Some(Claude::Working), none.clone())));
-        assert_eq!(parse("12 tool"), Some((12, Some(Claude::Working), none.clone())));
-        assert_eq!(parse("1 stop"), Some((1, Some(Claude::Done), none.clone())));
+        assert_eq!(parse("3 waiting\n"), Some((3, Some(Phase::Waiting), none.clone())));
+        assert_eq!(parse("12 prompt"), Some((12, Some(Phase::Working), none.clone())));
+        assert_eq!(parse("12 tool"), Some((12, Some(Phase::Working), none.clone())));
+        assert_eq!(parse("1 stop"), Some((1, Some(Phase::Done), none.clone())));
         assert_eq!(parse("1 end"), Some((1, None, none.clone())));
-        assert_eq!(parse("1 start"), Some((1, Some(Claude::Done), Hook { start: true, ..none })));
+        assert_eq!(parse("1 start"), Some((1, Some(Phase::Done), Hook { start: true, ..none })));
         let (_, _, hook) = parse(r#"4 waiting {"transcript_path":"/t.jsonl","tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
         assert_eq!(hook, Hook { ask: Some("Bash · ls".into()), about: None, transcript: Some("/t.jsonl".into()), ..Hook::default() });
         let (_, _, hook) = parse(r#"4 stop {"transcript_path":"/t.jsonl"}"#).unwrap();
@@ -211,7 +214,7 @@ mod tests {
         assert!(out.status.success() && out.stdout.is_empty());
         let got = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(got.0, 7);
-        assert_eq!(got.1, Some(Claude::Waiting));
+        assert_eq!(got.1, Some(Phase::Waiting));
         assert_eq!(got.2.ask.as_deref(), Some("Bash · git push"));
         let _ = std::fs::remove_file(path);
     }

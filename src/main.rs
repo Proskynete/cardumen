@@ -1,3 +1,4 @@
+mod agent;
 mod ci;
 mod code;
 mod complete;
@@ -145,7 +146,7 @@ struct Pane {
     session: Session,
     title: Option<String>,
     rect: Rect,
-    claude: Option<status::State>,
+    agent: Option<status::State>,
     ctx: Option<Box<context::Context>>,
     /// What Claude asked permission for, while waiting.
     ask: Option<String>,
@@ -173,18 +174,18 @@ struct Pane {
 
 impl Pane {
     fn waiting(&self) -> bool {
-        self.claude.is_some_and(|c| c.claude == status::Claude::Waiting)
+        self.agent.is_some_and(|c| c.phase == status::Phase::Waiting)
     }
 
     /// Claude finished a turn here and the user has not looked at it.
     fn unread(&self) -> bool {
-        !self.seen && self.claude.is_some_and(|c| c.claude == status::Claude::Done)
+        !self.seen && self.agent.is_some_and(|c| c.phase == status::Phase::Done)
     }
 
     /// Context of the open Claude session: tokens in use, the size they are measured
     /// against and the percentage.
     fn context_use(&self, configured: Option<u64>) -> Option<(u64, u64, u64)> {
-        let used = self.context_tokens.filter(|_| self.claude.is_some())?;
+        let used = self.context_tokens.filter(|_| self.agent.is_some())?;
         let window = context::context_window(used, configured, self.window);
         Some((used, window, (used * 100 / window).min(100)))
     }
@@ -583,7 +584,7 @@ impl State {
         };
         match session {
             Ok(session) => {
-                self.panes.insert(id, Pane { session, title: None, rect, claude: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, conversation: None, ci: None, ci_fetching: false, ci_notice: None, seen: true });
+                self.panes.insert(id, Pane { session, title: None, rect, agent: None, ctx: None, ask: None, about: None, last_message: None, model: None, context_tokens: None, generated: None, window: None, conversation: None, ci: None, ci_fetching: false, ci_notice: None, seen: true });
                 self.sync_panes();
                 true
             }
@@ -725,7 +726,7 @@ impl State {
             }
         }
         let count = |f: fn(&Pane) -> bool| self.panes.values().filter(|p| f(p)).count();
-        let working = count(|p| p.claude.is_some_and(|c| c.claude == status::Claude::Working));
+        let working = count(|p| p.agent.is_some_and(|c| c.phase == status::Phase::Working));
         let pills = [(count(Pane::waiting), "te espera", WARM), (working, "trabajando", theme::ACCENT), (count(Pane::unread), "sin leer", SUCCESS)];
 
         let mut y = BAR_H * s + 2.0 * s;
@@ -779,23 +780,23 @@ impl State {
                     out.push(Chrome::Round { rect: row, radius: 10.0 * s, color: SELECTED });
                 }
                 let pane = self.panes.get(&id);
-                let state = pane.and_then(|p| p.claude);
+                let state = pane.and_then(|p| p.agent);
                 let ctx = pane.and_then(|p| p.ctx.as_deref());
                 let pct = pane.and_then(|p| p.context_use(self.config.context_window)).map(|(.., pct)| pct);
                 let (dot, mut detail) = match state {
-                    Some(st) => match st.claude {
-                        status::Claude::Waiting => (WARM, format!("te espera · {}", status::elapsed(st.since))),
-                        status::Claude::Working => (theme::ACCENT, format!("trabajando · {}", status::elapsed(st.since))),
-                        status::Claude::Done if pane.is_some_and(Pane::unread) => (SUCCESS, format!("lista sin leer · {}", status::elapsed(st.since))),
-                        status::Claude::Done => (theme::MUTED, format!("lista · {}", status::elapsed(st.since))),
+                    Some(st) => match st.phase {
+                        status::Phase::Waiting => (WARM, format!("te espera · {}", status::elapsed(st.since))),
+                        status::Phase::Working => (theme::ACCENT, format!("trabajando · {}", status::elapsed(st.since))),
+                        status::Phase::Done if pane.is_some_and(Pane::unread) => (SUCCESS, format!("lista sin leer · {}", status::elapsed(st.since))),
+                        status::Phase::Done => (theme::MUTED, format!("lista · {}", status::elapsed(st.since))),
                     },
                     None => (theme::MUTED, "sin Claude".into()),
                 };
                 if pct.is_some() {
                     detail.push_str(" ·");
                 }
-                let badge = match (state.map(|s| s.claude), ctx) {
-                    (Some(status::Claude::Waiting), _) => Some(("te toca".to_string(), WARM)),
+                let badge = match (state.map(|s| s.phase), ctx) {
+                    (Some(status::Phase::Waiting), _) => Some(("te toca".to_string(), WARM)),
                     (_, Some(c)) => Some((c.step().label(), theme::MUTED)),
                     _ => None,
                 };
@@ -941,10 +942,10 @@ impl State {
         let tw = pw - 36.0 * s;
         let id = self.focused_id();
         let Some(pane) = self.panes.get(&id) else { return height };
-        let claude = pane.claude.map(|c| c.claude);
+        let phase = pane.agent.map(|c| c.phase);
         let (context_use, generated) = (pane.context_use(self.config.context_window), pane.generated);
         let now = epoch_now();
-        let limits = claude.map_or(vec![], |_| self.limits.of(limits::Agent::Claude, now));
+        let limits = pane.agent.map_or(vec![], |a| self.limits.of(a.agent, now));
         if context_use.is_none() && limits.is_empty() {
             return height;
         }
@@ -970,7 +971,7 @@ impl State {
                 let text = "Cerca de compactarse";
                 out.push(label(left, y, text.into(), Face::Sans, 11.5 * s, false, WARM, tw));
                 // Only between turns: while it waits, Enter would answer the request.
-                if claude == Some(status::Claude::Done) {
+                if phase == Some(status::Phase::Done) {
                     let x = left + self.fonts.run(text, Face::Sans, 11.5 * s, false).width + 12.0 * s;
                     let link = "Compactar ahora ›";
                     let w = self.fonts.run(link, Face::Sans, 11.5 * s, false).width;
@@ -1038,7 +1039,7 @@ impl State {
         let id = self.focused_id();
         let Some(pane) = self.panes.get(&id) else { return y };
         let ctx = pane.ctx.clone();
-        let (claude, ask, last, model) = (pane.claude.map(|c| c.claude), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
+        let (phase, ask, last, model) = (pane.agent.map(|c| c.phase), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
         let (ci_fetching, ci_notice) = (pane.ci_fetching, pane.ci_notice.clone());
 
         let section = |out: &mut Vec<Chrome>, y: &mut f32, t: &str| {
@@ -1105,18 +1106,18 @@ impl State {
 
         // Claude.
         section(out, &mut y, "Claude");
-        if let Some(m) = model.filter(|_| claude.is_some()) {
+        if let Some(m) = model.filter(|_| phase.is_some()) {
             out.push(label(left, y, m, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
             y += 24.0 * s;
         }
         let body_px = 12.5 * s;
         let line_h = 18.0 * s;
         // Only a real Claude message opens in the viewer, not the placeholder.
-        let openable = claude.is_some() || last.is_some();
-        let (pill, text) = match (claude, ask, last) {
-            (Some(status::Claude::Waiting), ask, _) => (Some(("te espera", WARM)), ask.map(|a| format!("Pide permiso: {a}"))),
+        let openable = phase.is_some() || last.is_some();
+        let (pill, text) = match (phase, ask, last) {
+            (Some(status::Phase::Waiting), ask, _) => (Some(("te espera", WARM)), ask.map(|a| format!("Pide permiso: {a}"))),
             (_, _, Some(msg)) => (None, Some(msg)),
-            (Some(status::Claude::Done), _, None) => (Some(("lista", SUCCESS)), None),
+            (Some(status::Phase::Done), _, None) => (Some(("lista", SUCCESS)), None),
             (Some(_), _, None) => (Some(("trabajando", theme::ACCENT)), None),
             (None, _, None) => (None, Some("Sin sesión de Claude en este panel.".into())),
         };
@@ -1197,7 +1198,7 @@ impl State {
                 ci_lines.extend(ci_notice.clone().map(|n| (n, WARM, false)));
                 if ci_fetching {
                     ci_lines.push(("Buscando el log…".into(), theme::MUTED, false));
-                } else if claude.is_some() {
+                } else if phase.is_some() {
                     ci_lines.push(("Enviar a Claude ›".into(), theme::ACCENT, true));
                 }
             }
@@ -2108,9 +2109,9 @@ impl State {
 
     /// Why a CI failure cannot be sent to this pane now: while Claude waits, Enter would answer it.
     fn ci_blocked(&self, id: PaneId) -> Option<String> {
-        match self.panes.get(&id).and_then(|p| p.claude).map(|c| c.claude) {
+        match self.panes.get(&id).and_then(|p| p.agent).map(|c| c.phase) {
             None => Some("Aquí ya no hay una sesión de Claude".into()),
-            Some(status::Claude::Waiting) => Some("Claude espera tu respuesta".into()),
+            Some(status::Phase::Waiting) => Some("Claude espera tu respuesta".into()),
             Some(_) => None,
         }
     }
@@ -2147,12 +2148,12 @@ impl State {
             notify::confirm(&cfg, None, r.callback, "No sé a qué pestaña va: responde a un aviso");
             return;
         };
-        let Some(state) = self.panes.get(&pane).and_then(|p| p.claude) else {
+        let Some(state) = self.panes.get(&pane).and_then(|p| p.agent) else {
             notify::confirm(&cfg, None, r.callback, "Esa sesión ya no está abierta");
             return;
         };
         let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&pane)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(pane));
-        let waiting = state.claude == status::Claude::Waiting;
+        let waiting = state.phase == status::Phase::Waiting;
         let same = waiting && state.since == since;
         self.remote_at = Some(Instant::now());
         // Waiting on a newer request the user has not seen: type nothing, show it now.
@@ -2214,7 +2215,7 @@ impl State {
     /// Send the push for pane `id`'s current waiting/done state (once per state).
     fn push_now(&mut self, id: PaneId) {
         let Some(pane) = self.panes.get(&id) else { return };
-        let Some(state) = pane.claude else { return };
+        let Some(state) = pane.agent else { return };
         if !self.pushed.insert((id, state.since)) {
             return;
         }
@@ -2223,7 +2224,7 @@ impl State {
             self.pushed.insert((id, state.since));
         }
         notify::log(&format!("panel {id:?}: enviando"));
-        let waiting = state.claude == status::Claude::Waiting;
+        let waiting = state.phase == status::Phase::Waiting;
         let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(id));
         // Waiting: what the tool asks. Done: Claude's closing message, the question it may end with.
         let about = if waiting { pane.about.as_deref() } else { pane.last_message.as_deref() };
@@ -2310,7 +2311,7 @@ impl State {
             self.diff_notice("No hay comentarios para enviar", true);
             return;
         };
-        if self.panes.get(&pane).is_none_or(|p| p.claude.is_none()) {
+        if self.panes.get(&pane).is_none_or(|p| p.agent.is_none()) {
             self.diff_notice("Ese panel no tiene una sesión de Claude", true);
             return;
         }
@@ -2756,7 +2757,7 @@ impl State {
 
     /// Cmd+J: the session waiting longest, then the next one on each press, then the unread ones.
     fn jump_waiting(&mut self) {
-        let panes = self.panes.iter().filter(|(_, p)| p.waiting() || p.unread()).filter_map(|(id, p)| Some((*id, p.unread(), p.claude?.since))).collect();
+        let panes = self.panes.iter().filter(|(_, p)| p.waiting() || p.unread()).filter_map(|(id, p)| Some((*id, p.unread(), p.agent?.since))).collect();
         if let Some(id) = status::next_waiting(panes, self.focused_id()) {
             self.jump_to(id);
         }
@@ -2785,7 +2786,7 @@ impl State {
     /// Tabs matching the switcher's query, best first (tab order on ties), at most `SWITCHER_ROWS`.
     fn switcher_items(&self) -> Vec<SwitchItem> {
         let query = self.switcher.as_ref().map_or("", |sw| sw.query.as_str());
-        let waiting = |id: &PaneId| self.panes.get(id).is_some_and(|p| p.claude.is_some_and(|c| c.claude == status::Claude::Waiting));
+        let waiting = |id: &PaneId| self.panes.get(id).is_some_and(|p| p.agent.is_some_and(|c| c.phase == status::Phase::Waiting));
         let mut scored: Vec<(i32, SwitchItem)> = (0..self.tabs.list.len())
             .filter_map(|i| {
                 let tab = &self.tabs.list[i];
@@ -2965,7 +2966,7 @@ impl State {
         let pane = self.focused();
         let (request, cursor) = {
             let term = pane.session.term.lock();
-            let row = pane.claude.is_none().then(|| complete::cursor_row(&term)).flatten();
+            let row = pane.agent.is_none().then(|| complete::cursor_row(&term)).flatten();
             (row.and_then(|row| complete::parse_line(&row)), term.grid().cursor.point)
         };
         if request.as_ref().map(|r| &r.prefix) != self.popup_dismissed.as_ref() {
@@ -4163,7 +4164,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::NotifyDue(id, since) => {
                 // Still in the same waiting/done state, and nobody is looking at Cardumen.
-                if st.panes.get(&id).and_then(|p| p.claude).is_none_or(|c| c.since != since) {
+                if st.panes.get(&id).and_then(|p| p.agent).is_none_or(|c| c.since != since) {
                     notify::log(&format!("panel {id:?}: ya cambió de estado, sin aviso"));
                     return;
                 }
@@ -4235,7 +4236,7 @@ impl ApplicationHandler<UserEvent> for App {
                         if let Some(p) = st.panes.get_mut(&id) {
                             // An idle session goes back to unread; a working one gets its own when it ends.
                             let turned_red = ctx.as_deref().is_some_and(|c| context::ci_turned_red(&mut p.ci, c));
-                            if turned_red && !looking && p.claude.is_some_and(|c| c.claude == status::Claude::Done) {
+                            if turned_red && !looking && p.agent.is_some_and(|c| c.phase == status::Phase::Done) {
                                 p.seen = false;
                             }
                             p.ci_notice = None;
@@ -4267,11 +4268,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
-            UserEvent::Status(id, claude, hook) => {
+            UserEvent::Status(id, phase, hook) => {
                 let looking = st.window_focused && st.focused_id() == id;
                 let Some(pane) = st.panes.get_mut(&id) else { return };
-                match claude {
-                    Some(status::Claude::Waiting) => {
+                match phase {
+                    Some(status::Phase::Waiting) => {
                         pane.ask = hook.ask.clone();
                         pane.about = hook.about.clone();
                     }
@@ -4284,31 +4285,31 @@ impl ApplicationHandler<UserEvent> for App {
                     pane.window = hook.window.or(pane.window);
                     pane.conversation = session_file::Conversation::follow(pane.conversation.take(), hook.transcript.clone(), hook.bypass);
                 }
-                if claude.is_none() {
+                if phase.is_none() {
                     pane.conversation = None;
                     // The session ended (also on /clear): its numbers are not the next one's.
                     (pane.window, pane.context_tokens, pane.generated) = (None, None, None);
                 } else if let Some(path) = hook.transcript.clone() {
                     let _ = st.ctx_tx.send(context::Request::Transcript(id, path));
                 }
-                if matches!(claude, Some(status::Claude::Done | status::Claude::Waiting)) {
+                if matches!(phase, Some(status::Phase::Done | status::Phase::Waiting)) {
                     let _ = st.ctx_tx.send(context::Request::Refresh(id));
                 }
-                let prev = pane.claude.map(|c| c.claude);
+                let prev = pane.agent.map(|c| c.phase);
                 // SessionStart only fills in a missing state: after a compaction mid-turn it stays working.
-                let claude = if hook.start && prev.is_some() { prev } else { claude };
-                if prev != claude {
+                let phase = if hook.start && prev.is_some() { prev } else { phase };
+                if prev != phase {
                     let since = Instant::now();
-                    pane.claude = claude.map(|claude| status::State { claude, since });
+                    pane.agent = phase.map(|phase| status::State { agent: agent::Agent::Claude, phase, since });
                     let notify = &st.config.notify;
-                    let wanted = match claude {
-                        Some(status::Claude::Waiting) => true,
-                        Some(status::Claude::Done) => notify.done,
+                    let wanted = match phase {
+                        Some(status::Phase::Waiting) => true,
+                        Some(status::Phase::Done) => notify.done,
                         _ => false,
                     };
                     // A session that only started ended no turn: nothing to read or push.
                     if wanted && !hook.start && notify::enabled(notify) {
-                        notify::log(&format!("panel {id:?}: {claude:?}, aviso en {} s si sigue igual", notify.after));
+                        notify::log(&format!("panel {id:?}: {phase:?}, aviso en {} s si sigue igual", notify.after));
                         // Answering from the phone: no delay for a while.
                         let talking = st.remote_at.is_some_and(|t| t.elapsed() < notify::CONVERSATION);
                         let after = if talking { Duration::ZERO } else { Duration::from_secs(notify.after) };
@@ -4318,8 +4319,8 @@ impl ApplicationHandler<UserEvent> for App {
                             let _ = proxy.send_event(UserEvent::NotifyDue(id, since));
                         });
                     }
-                    pane.seen = looking || hook.start || !matches!(claude, Some(status::Claude::Waiting | status::Claude::Done));
-                    if claude == Some(status::Claude::Waiting) && !st.window_focused {
+                    pane.seen = looking || hook.start || !matches!(phase, Some(status::Phase::Waiting | status::Phase::Done));
+                    if phase == Some(status::Phase::Waiting) && !st.window_focused {
                         st.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
                     }
                 }
@@ -4687,7 +4688,7 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(UiHit::Compact(id)) => {
                             st.commit_rename();
                             // The state may have changed since the link was drawn.
-                            if st.panes.get(&id).and_then(|p| p.claude).is_some_and(|c| c.claude == status::Claude::Done) {
+                            if st.panes.get(&id).and_then(|p| p.agent).is_some_and(|c| c.phase == status::Phase::Done) {
                                 st.type_prompt(id, "/compact");
                             }
                             return;
@@ -4990,7 +4991,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         if now >= st.next_tick {
             st.next_tick = now + Duration::from_secs(30);
-            if (st.sidebar || st.panel) && (st.limits != limits::Limits::default() || st.panes.values().any(|p| p.claude.is_some())) {
+            if (st.sidebar || st.panel) && (st.limits != limits::Limits::default() || st.panes.values().any(|p| p.agent.is_some())) {
                 st.window.request_redraw();
             }
         }
@@ -5026,7 +5027,7 @@ impl ApplicationHandler<UserEvent> for App {
                 st.window.request_redraw();
             }
         }
-        let waiting = st.panes.values().filter(|p| !p.seen && p.claude.is_some()).count();
+        let waiting = st.panes.values().filter(|p| !p.seen && p.agent.is_some()).count();
         if waiting != st.badge {
             st.badge = waiting;
             dock::set_badge(waiting);
