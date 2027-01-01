@@ -32,7 +32,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 
 - ~50 MB de memoria con 5 pestañas y 6 paneles, menos de 0.5% de CPU en reposo y el primer frame en ~280 ms (Apple M1). A eso se suman las imágenes de la ventana, que dependen de la pantalla: ~34 MB en una Retina.
 - `scripts/budget.sh` lo comprueba: abre Cardumen con 5 pestañas de prueba (sin tocar tu sesión) y falla si el primer frame pasa de 300 ms, la memoria de la app de 60 MB o la CPU en reposo de 0.5%, también con la ventana oculta. Las imágenes de la ventana las muestra aparte.
-- Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab` (cada 2 minutos por rama, al abrir el dashboard y al enviar a Claude el log de un CI fallido) y, si los configuras, los avisos a tu bot de Telegram.
+- Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab` (cada 2 minutos por rama, al abrir el dashboard, al abrir Cmd+P en un repo con worktrees y al enviar a Claude el log de un CI fallido) y, si los configuras, los avisos a tu bot de Telegram.
 - El trabajo pesado (git, transcripts, PRs) corre en threads aparte; el panel de uso lee 3.6 GB de transcripts la primera vez (~5 s) y después solo lo nuevo (~30 ms).
 
 ## Instalación
@@ -72,7 +72,7 @@ Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
 | Arrastrar, Cmd+Shift+←/→ | mover la pestaña |
 | Doble clic (pestaña o título del panel), Cmd+Shift+R | renombrar la pestaña |
 | Cmd+J | ir a la sesión que te espera y, después, a las que terminaron y no has visto (otra vez: la siguiente) |
-| Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto |
+| Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto; *Limpiar · rama* borra, previa confirmación, un worktree cuyo PR de GitHub ya se mergeó |
 | Cmd+B | mostrar / ocultar el sidebar de sesiones |
 | Cmd+I | mostrar / ocultar el panel Resumen |
 | Cmd+G | ver el diff completo (clic elige líneas, c comenta, s envía los comentarios a Claude, v ver el archivo) |
