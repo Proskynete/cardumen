@@ -45,6 +45,11 @@ pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
     text
 }
 
+/// The push for a plan window near its limit, from its agent, "5 h" and "84% · hasta 17:50".
+pub fn limit_message(agent: &str, window: &str, status: &str) -> String {
+    format!("⚠️ Cardumen · {agent}\nLímite {window}: {status}")
+}
+
 /// The push as Telegram HTML: bold header, italic footer, Claude's Markdown in between.
 pub fn html_message(text: &str) -> String {
     let (head, rest) = text.split_once('\n').unwrap_or((text, ""));
@@ -299,6 +304,26 @@ pub fn send(cfg: &NotifyConfig, proxy: EventLoopProxy<UserEvent>, pane: PaneId, 
             Err(e) => log(&format!("telegram: {e}")),
         }
     });
+}
+
+/// Ids of the pushes that belong to no session.
+static ALERTS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// Send a push that belongs to no session: nothing answers it, and replies are not read for it.
+pub fn alert(cfg: &NotifyConfig, text: String) {
+    let Some(bot) = bot(cfg) else { return };
+    let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
+        let params = [("chat_id", bot.chat.clone()), ("text", html_message(&text)), ("parse_mode", "HTML".into())];
+        match call(&bot, "sendMessage", &params, 10) {
+            Ok(msg) => ALERTS.lock().unwrap_or_else(|e| e.into_inner()).extend(msg["message_id"].as_i64()),
+            Err(e) => log(&format!("telegram: {e}")),
+        }
+    });
+}
+
+/// Whether message `id` was sent by `alert`.
+pub fn is_alert(id: i64) -> bool {
+    ALERTS.lock().unwrap_or_else(|e| e.into_inner()).contains(&id)
 }
 
 fn keyboard() -> Value {
