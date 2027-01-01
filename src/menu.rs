@@ -148,7 +148,7 @@ pub fn install() -> Menu {
         &item(Prs, "PRs y MRs", Some(Code::KeyE), false),
         &item(Usage, "Uso", Some(Code::KeyU), false),
         &sep(),
-        &item(JumpWaiting, "Ir a la sesión que espera", Some(Code::KeyJ), false),
+        &item(JumpWaiting, "Ir a la sesión pendiente", Some(Code::KeyJ), false),
         &item(Switcher, "Ir a una pestaña…", Some(Code::KeyP), false),
         &sep(),
         &item(FontBigger, "Aumentar fuente", Some(Code::Equal), false),

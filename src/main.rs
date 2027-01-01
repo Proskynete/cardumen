@@ -156,6 +156,17 @@ struct Pane {
     seen: bool,
 }
 
+impl Pane {
+    fn waiting(&self) -> bool {
+        self.claude.is_some_and(|c| c.claude == status::Claude::Waiting)
+    }
+
+    /// Claude finished a turn here and the user has not looked at it.
+    fn unread(&self) -> bool {
+        !self.seen && self.claude.is_some_and(|c| c.claude == status::Claude::Done)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum UiHit {
     PanelTab(bool),
@@ -598,12 +609,15 @@ impl State {
         folder_name(pane.session.cwd())
     }
 
-    fn tab_waiting(&self, i: usize) -> bool {
-        self.tabs.list[i]
-            .root
-            .leaves()
-            .iter()
-            .any(|id| self.panes.get(id).and_then(|p| p.claude).is_some_and(|c| c.claude == status::Claude::Waiting))
+    /// The dot before a tab's title: warm when a session waits, green when one is unread.
+    fn tab_dot(&self, i: usize) -> Option<Rgb> {
+        let leaves = self.tabs.list[i].root.leaves();
+        let any = |f: fn(&Pane) -> bool| leaves.iter().filter_map(|id| self.panes.get(id)).any(f);
+        if any(Pane::waiting) {
+            Some(WARM)
+        } else {
+            any(Pane::unread).then_some(SUCCESS)
+        }
     }
 
     /// Sidebar: summary pills, then panes grouped by project with their Claude state.
@@ -628,14 +642,20 @@ impl State {
                 }
             }
         }
-        let count = |c: status::Claude| self.panes.values().filter(|p| p.claude.is_some_and(|x| x.claude == c)).count();
-        let (waiting, working) = (count(status::Claude::Waiting), count(status::Claude::Working));
+        let count = |f: fn(&Pane) -> bool| self.panes.values().filter(|p| f(p)).count();
+        let working = count(|p| p.claude.is_some_and(|c| c.claude == status::Claude::Working));
+        let pills = [(count(Pane::waiting), "te espera", WARM), (working, "trabajando", theme::ACCENT), (count(Pane::unread), "sin leer", SUCCESS)];
 
         let mut y = BAR_H * s + 2.0 * s;
         let mut x = 14.0 * s;
-        for (n, label, color) in [(waiting, "te espera", WARM), (working, "trabajando", theme::ACCENT)] {
-            let color = if n > 0 { color } else { theme::MUTED };
-            x += self.pill(out, x, y, &format!("{n} {label}"), color, PANEL) + 6.0 * s;
+        for (n, label, color) in pills.into_iter().filter(|p| p.0 > 0) {
+            let text = format!("{n} {label}");
+            // All three do not fit in one line.
+            if x + self.pill_w(&text) > w - 8.0 * s {
+                x = 14.0 * s;
+                y += 24.0 * s;
+            }
+            x += self.pill(out, x, y, &text, color, PANEL) + 6.0 * s;
         }
         y += 34.0 * s;
 
@@ -681,7 +701,8 @@ impl State {
                     Some(st) => match st.claude {
                         status::Claude::Waiting => (WARM, format!("te espera · {}", status::elapsed(st.since))),
                         status::Claude::Working => (theme::ACCENT, format!("trabajando · {}", status::elapsed(st.since))),
-                        status::Claude::Done => (SUCCESS, format!("lista · {}", status::elapsed(st.since))),
+                        status::Claude::Done if pane.is_some_and(Pane::unread) => (SUCCESS, format!("lista sin leer · {}", status::elapsed(st.since))),
+                        status::Claude::Done => (theme::MUTED, format!("lista · {}", status::elapsed(st.since))),
                     },
                     None => (theme::MUTED, "sin Claude".into()),
                 };
@@ -716,11 +737,16 @@ impl State {
         }
     }
 
+    fn pill_w(&mut self, text: &str) -> f32 {
+        let s = self.scale();
+        self.fonts.run(text, Face::Sans, 10.5 * s, true).width + 14.0 * s
+    }
+
     /// A tinted rounded badge with `text`; returns its width.
     fn pill(&mut self, out: &mut Vec<Chrome>, x: f32, y: f32, text: &str, color: Rgb, on: Rgb) -> f32 {
         let s = self.scale();
         let px = 10.5 * s;
-        let w = self.fonts.run(text, Face::Sans, px, true).width + 14.0 * s;
+        let w = self.pill_w(text);
         let h = 18.0 * s;
         out.push(Chrome::Round { rect: Rect { x, y, w, h }, radius: 6.0 * s, color: mix(color, on, 0.16) });
         out.push(label(x + 7.0 * s, y + (h - px * 1.3) / 2.0, text.into(), Face::Sans, px, true, color, w));
@@ -2495,10 +2521,10 @@ impl State {
         }
     }
 
-    /// Cmd+J: the session waiting longest, then the next one on each press.
+    /// Cmd+J: the session waiting longest, then the next one on each press, then the unread ones.
     fn jump_waiting(&mut self) {
-        let waiting = self.panes.iter().filter_map(|(id, p)| p.claude.filter(|c| c.claude == status::Claude::Waiting).map(|c| (*id, c.since))).collect();
-        if let Some(id) = status::next_waiting(waiting, self.focused_id()) {
+        let panes = self.panes.iter().filter(|(_, p)| p.waiting() || p.unread()).filter_map(|(id, p)| Some((*id, p.unread(), p.claude?.since))).collect();
+        if let Some(id) = status::next_waiting(panes, self.focused_id()) {
             self.jump_to(id);
         }
     }
@@ -2752,8 +2778,8 @@ impl State {
                 _ => (self.tab_title(i), None),
             };
             let editing = caret.is_some();
-            if !editing && self.tab_waiting(i) {
-                out.push(Chrome::Round { rect: Rect { x: text_x, y: top + h / 2.0 - 3.5 * s, w: 7.0 * s, h: 7.0 * s }, radius: 3.5 * s, color: WARM });
+            if let Some(color) = self.tab_dot(i).filter(|_| !editing) {
+                out.push(Chrome::Round { rect: Rect { x: text_x, y: top + h / 2.0 - 3.5 * s, w: 7.0 * s, h: 7.0 * s }, radius: 3.5 * s, color });
                 text_x += 13.0 * s;
                 max_w -= 13.0 * s;
             }
@@ -3685,6 +3711,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             UserEvent::Status(id, claude, hook) => {
+                let looking = st.window_focused && st.focused_id() == id;
                 let Some(pane) = st.panes.get_mut(&id) else { return };
                 match claude {
                     Some(status::Claude::Waiting) => {
@@ -3714,7 +3741,8 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(status::Claude::Done) => notify.done,
                         _ => false,
                     };
-                    if wanted && notify::enabled(notify) {
+                    // A session that only started ended no turn: nothing to read or push.
+                    if wanted && !hook.start && notify::enabled(notify) {
                         notify::log(&format!("panel {id:?}: {claude:?}, aviso en {} s si sigue igual", notify.after));
                         // Answering from the phone: no delay for a while.
                         let talking = st.remote_at.is_some_and(|t| t.elapsed() < notify::CONVERSATION);
@@ -3725,7 +3753,7 @@ impl ApplicationHandler<UserEvent> for App {
                             let _ = proxy.send_event(UserEvent::NotifyDue(id, since));
                         });
                     }
-                    pane.seen = !matches!(claude, Some(status::Claude::Waiting | status::Claude::Done));
+                    pane.seen = looking || hook.start || !matches!(claude, Some(status::Claude::Waiting | status::Claude::Done));
                     if claude == Some(status::Claude::Waiting) && !st.window_focused {
                         st.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
                     }
@@ -4363,8 +4391,9 @@ impl ApplicationHandler<UserEvent> for App {
         // Dock badge: Claude sessions that finished or ask for something, not yet looked at.
         if st.window_focused {
             let focused = st.focused_id();
-            if let Some(p) = st.panes.get_mut(&focused) {
+            if let Some(p) = st.panes.get_mut(&focused).filter(|p| !p.seen) {
                 p.seen = true;
+                st.window.request_redraw();
             }
         }
         let waiting = st.panes.values().filter(|p| !p.seen && p.claude.is_some()).count();

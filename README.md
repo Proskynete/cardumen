@@ -15,7 +15,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 - **Terminal rápida**: render por GPU (Metal vía wgpu), emulación VT completa (`alacritty_terminal`), Nerd Fonts, tu `zsh` tal cual (`.zshrc`, prompt y plugins). Copiar al seleccionar.
 - **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran (también desde el título del panel) y se cierran con `×`; paneles divididos que se anidan.
 - **Barra de menús nativa**: Archivo, Edición, Ver, Ventana y Ayuda con cada acción y su atajo al lado, búsqueda de Ayuda incluida; *Acerca de Cardumen* muestra la versión y *Ajustes…* abre tu `config.toml`.
-- **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera* o está *lista*, desde hace cuánto y cuánto contexto lleva usado. Si una te espera mientras estás en otra app, el ícono del Dock rebota y muestra cuántas te esperan.
+- **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera*, está *lista sin leer* (terminó y no la has visto) o *lista*, desde hace cuánto y cuánto contexto lleva usado. El ícono del Dock muestra cuántas te esperan o están sin leer, y rebota si una te espera mientras estás en otra app.
 - **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje (clic para verlo completo), el contexto usado y los tokens generados, el PR/MR y qué cambió en el código.
 - **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
 - **Diff completo con comentarios para Claude** (Cmd+G): eliges líneas, las comentas y Cardumen le manda todos los comentarios a la sesión de Claude como un solo prompt.
@@ -70,7 +70,7 @@ Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
 | Cmd+Shift+[ / ], Ctrl+Tab | pestaña anterior / siguiente |
 | Arrastrar, Cmd+Shift+←/→ | mover la pestaña |
 | Doble clic (pestaña o título del panel), Cmd+Shift+R | renombrar la pestaña |
-| Cmd+J | ir a la sesión que te espera (otra vez: la siguiente) |
+| Cmd+J | ir a la sesión que te espera y, después, a las que terminaron y no has visto (otra vez: la siguiente) |
 | Cmd+P | ir a una pestaña escribiendo parte de su nombre o proyecto |
 | Cmd+B | mostrar / ocultar el sidebar de sesiones |
 | Cmd+I | mostrar / ocultar el panel Resumen |

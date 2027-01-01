@@ -75,12 +75,13 @@ pub fn elapsed(since: Instant) -> String {
     }
 }
 
-/// Cmd+J target: waiting panes from longest-waiting to newest; the one after
-/// `focused` in that order (wrapping), or the first when `focused` is not waiting.
-pub fn next_waiting(mut waiting: Vec<(PaneId, Instant)>, focused: PaneId) -> Option<PaneId> {
-    waiting.sort_by_key(|&(id, since)| (since, id));
-    let next = waiting.iter().position(|w| w.0 == focused).map_or(0, |i| (i + 1) % waiting.len());
-    waiting.get(next).map(|w| w.0)
+/// Cmd+J target among `(pane, unread, since)`: waiting panes, then unread ones, each from
+/// oldest to newest; the one after `focused` in that order (wrapping), or the first when
+/// `focused` is not in it.
+pub fn next_waiting(mut panes: Vec<(PaneId, bool, Instant)>, focused: PaneId) -> Option<PaneId> {
+    panes.sort_by_key(|&(id, unread, since)| (unread, since, id));
+    let next = panes.iter().position(|p| p.0 == focused).map_or(0, |i| (i + 1) % panes.len());
+    panes.get(next).map(|p| p.0)
 }
 
 pub fn socket_path() -> PathBuf {
@@ -119,11 +120,27 @@ mod tests {
     fn next_waiting_cycles_oldest_first() {
         let now = Instant::now();
         let (old, new) = (now - std::time::Duration::from_secs(300), now - std::time::Duration::from_secs(60));
-        let w = || vec![(2, new), (5, old)];
+        let w = || vec![(2, false, new), (5, false, old)];
         assert_eq!(next_waiting(w(), 9), Some(5));
         assert_eq!(next_waiting(w(), 5), Some(2));
         assert_eq!(next_waiting(w(), 2), Some(5));
         assert_eq!(next_waiting(vec![], 1), None);
+    }
+
+    #[test]
+    fn next_waiting_leaves_unread_for_last() {
+        let now = Instant::now();
+        let ago = |s| now - std::time::Duration::from_secs(s);
+        // 5 waits; 3 and 7 finished before it started waiting and are unread.
+        let all = vec![(3, true, ago(600)), (7, true, ago(300)), (5, false, ago(60))];
+        assert_eq!(next_waiting(all.clone(), 9), Some(5));
+        assert_eq!(next_waiting(all, 5), Some(3));
+        // Visiting 3 reads it, so it is gone from the list: back to the waiting one, then 7.
+        let rest = vec![(7, true, ago(300)), (5, false, ago(60))];
+        assert_eq!(next_waiting(rest.clone(), 3), Some(5));
+        assert_eq!(next_waiting(rest, 5), Some(7));
+        // Only unread ones: each press reads one and moves on.
+        assert_eq!(next_waiting(vec![(7, true, ago(300))], 3), Some(7));
     }
 
     #[test]
