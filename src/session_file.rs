@@ -51,7 +51,13 @@ pub enum SavedNode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude: Option<Conversation>,
     },
-    Split { dir: Dir, children: Vec<SavedNode> },
+    Split {
+        dir: Dir,
+        children: Vec<SavedNode>,
+        /// See `Node::Split`. Absent in files from older versions: an even split.
+        #[serde(default)]
+        weights: Vec<f32>,
+    },
 }
 
 /// A Claude Code conversation that can be resumed.
@@ -101,8 +107,8 @@ pub fn capture(
     fn node(n: &Node, pane: &dyn Fn(PaneId) -> SavedNode) -> SavedNode {
         match n {
             Node::Leaf(id) => pane(*id),
-            Node::Split { dir, children } => {
-                SavedNode::Split { dir: *dir, children: children.iter().map(|c| node(c, pane)).collect() }
+            Node::Split { dir, children, weights } => {
+                SavedNode::Split { dir: *dir, children: children.iter().map(|c| node(c, pane)).collect(), weights: weights.clone() }
             }
         }
     }
@@ -137,12 +143,15 @@ pub fn rebuild(saved: &Saved, next_id: &mut PaneId, home: Option<&Path>) -> (Tab
                 panes.push((*next_id, resolve_dir(cwd.as_deref(), home), claude));
                 Some(Node::Leaf(*next_id))
             }
-            SavedNode::Split { dir, children } => {
-                let mut kids: Vec<Node> = children.iter().filter_map(|c| node(c, next_id, home, panes)).collect();
-                match kids.len() {
+            SavedNode::Split { dir, children, weights } => {
+                let valid = weights.len() == children.len() && weights.iter().all(|w| (0.001..1000.0).contains(w));
+                let weight = |i| if valid { weights[i] } else { 1.0 };
+                let kids = children.iter().enumerate().filter_map(|(i, c)| Some((node(c, next_id, home, panes)?, weight(i))));
+                let (mut children, weights): (Vec<Node>, Vec<f32>) = kids.unzip();
+                match children.len() {
                     0 => None,
-                    1 => kids.pop(),
-                    _ => Some(Node::Split { dir: *dir, children: kids }),
+                    1 => children.pop(),
+                    _ => Some(Node::Split { dir: *dir, children, weights }),
                 }
             }
         }
@@ -205,6 +214,8 @@ mod tests {
         t.open(1);
         t.active_mut().root.split(1, 2, Dir::Right);
         t.active_mut().root.split(2, 3, Dir::Down);
+        let window = crate::layout::Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+        t.active_mut().root.move_divider(window, 0.0, 0, 30.0, (1.0, 1.0));
         t.active_mut().focused = 3;
         t.active_mut().name = Some("api".into());
         t.open(4);
@@ -250,6 +261,13 @@ mod tests {
     fn file_without_cell_size_still_loads() {
         let old = r#"{"version":1,"tabs":[{"root":{"pane":{"cwd":null}}}],"active":0,"sidebar":true,"panel":true}"#;
         assert_eq!(parse(old).unwrap().cell, None);
+    }
+
+    #[test]
+    fn split_without_weights_is_even() {
+        let old = r#"{"version":1,"tabs":[{"root":{"split":{"dir":"right","children":[{"pane":{"cwd":null}},{"pane":{"cwd":null}}]}}}],"active":0,"sidebar":true,"panel":true}"#;
+        let (tabs, _) = rebuild(&parse(old).unwrap(), &mut 0, None);
+        assert_eq!(tabs.list[0].root, Node::even(Dir::Right, vec![Node::Leaf(1), Node::Leaf(2)]));
     }
 
     #[test]
@@ -328,12 +346,12 @@ mod tests {
         let saved = Saved {
             version: VERSION,
             tabs: vec![
-                SavedTab { name: Some("  ".into()), focused: 5, root: SavedNode::Split { dir: Dir::Right, children: vec![pane(), pane()] } },
-                SavedTab { name: None, focused: 0, root: SavedNode::Split { dir: Dir::Down, children: vec![] } },
+                SavedTab { name: Some("  ".into()), focused: 5, root: SavedNode::Split { dir: Dir::Right, children: vec![pane(), pane()], weights: vec![1.0, 0.0] } },
+                SavedTab { name: None, focused: 0, root: SavedNode::Split { dir: Dir::Down, children: vec![], weights: vec![] } },
                 SavedTab {
                     name: None,
                     focused: 0,
-                    root: SavedNode::Split { dir: Dir::Down, children: vec![SavedNode::Split { dir: Dir::Right, children: vec![] }, pane()] },
+                    root: SavedNode::Split { dir: Dir::Down, children: vec![SavedNode::Split { dir: Dir::Right, children: vec![], weights: vec![] }, pane()], weights: vec![] },
                 },
             ],
             active: 9,
@@ -348,6 +366,7 @@ mod tests {
         assert_eq!(tabs.active, 1);
         assert_eq!(tabs.list[0].focused, 2);
         assert_eq!(tabs.list[0].name, None);
+        assert_eq!(tabs.list[0].root, Node::even(Dir::Right, vec![Node::Leaf(1), Node::Leaf(2)]), "a zero weight falls back to even");
         assert_eq!(tabs.list[1].root, Node::Leaf(3));
         assert_eq!(panes.len(), 3);
     }
