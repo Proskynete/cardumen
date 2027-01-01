@@ -195,6 +195,18 @@ pub fn cwd_of(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// Whether the process's group owns its terminal: at the prompt, the shell does; while
+/// a child runs (vim, Claude Code, `cat`), that child does.
+pub fn in_foreground(pid: u32) -> bool {
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: proc_pidinfo fills at most `size` bytes of the zeroed struct we own.
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let n = libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
+        n == size && info.pbi_pgid == info.e_tpgid
+    }
+}
+
 /// Current directories of every process we can ask about.
 pub fn all_cwds() -> Vec<PathBuf> {
     // Room for processes born meanwhile.
@@ -370,5 +382,48 @@ mod tests {
         s.write(vec![3u8]);
         std::thread::sleep(Duration::from_millis(200));
         s.write(vec![3u8]);
+    }
+
+    #[test]
+    fn foreground_follows_the_shell() {
+        let (s, _rx) = start(80);
+        ready(&s);
+        assert!(in_foreground(s.pid()), "idle shell owns the tty");
+        s.write(b"cat\n".to_vec());
+        wait("cat in foreground", 5, || !in_foreground(s.pid()));
+        s.write(vec![0x03]);
+        wait("shell back", 5, || in_foreground(s.pid()));
+    }
+
+    /// The cd popup's trigger, end to end against a real shell: the cursor row parses,
+    /// the shell is in the foreground, and the folders of its cwd are listed.
+    #[test]
+    fn cd_popup_trigger_reads_a_real_prompt() {
+        let dir = std::env::temp_dir().join(format!("cardumen-test-cd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Desktop/My Folder")).unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+        std::fs::write(dir.join("file.txt"), "").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let s = Session::spawn(size(80, 24), 1000, Probe(tx), None, Some(dir.clone()), plain_shell()).unwrap();
+        let _ = rx;
+        ready(&s);
+        s.write(b"cd Des".to_vec());
+        wait("echo", 5, || screen(&s).contains("cd Des"));
+        let request = crate::complete::cursor_row(&s.term.lock()).and_then(|row| crate::complete::parse_line(&row)).expect("cd request");
+        assert_eq!(request.prefix, "Des");
+        assert!(in_foreground(s.pid()));
+        let cwd = s.cwd().unwrap();
+        let list = |r: &crate::complete::Request| crate::complete::candidates(&r.prefix, crate::complete::folders(&crate::complete::resolve(&r.dir, &cwd, &dir)));
+        assert_eq!(list(&request), ["Desktop"]);
+        // Fill it in, then the folder inside it, and run the command.
+        s.write(crate::complete::type_bytes(&request.prefix, "Desktop"));
+        wait("first folder", 5, || screen(&s).contains("cd Desktop/"));
+        let request = crate::complete::cursor_row(&s.term.lock()).and_then(|row| crate::complete::parse_line(&row)).expect("request for the subfolder");
+        assert_eq!(list(&request), ["My Folder"]);
+        s.write(crate::complete::type_bytes(&request.prefix, "My Folder"));
+        s.write(b"\r".to_vec());
+        wait("cd done", 5, || s.cwd().is_some_and(|c| c.ends_with("Desktop/My Folder")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

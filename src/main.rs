@@ -1,5 +1,6 @@
 mod ci;
 mod code;
+mod complete;
 mod config;
 mod context;
 mod diff;
@@ -269,6 +270,17 @@ struct SwitchItem {
 
 const SWITCHER_ROWS: usize = 8;
 
+/// The cd popup: what is being completed, the folders offered, and the chosen row.
+struct Popup {
+    request: complete::Request,
+    items: Vec<String>,
+    sel: Option<usize>,
+    /// Row hit-boxes from the last draw, in item order.
+    rows: Vec<Rect>,
+    /// Grid cell (column of the partial name, cursor line) the box hangs from.
+    anchor: (usize, usize),
+}
+
 /// Full diff over the pane area.
 struct DiffView {
     repo: PathBuf,
@@ -417,6 +429,10 @@ struct State {
     /// Multi-line paste waiting for Enter, since the app did not enable bracketed paste: (pane, text, lines).
     pending_paste: Option<(PaneId, String, usize)>,
     switcher: Option<Switcher>,
+    /// Folder list under the cursor while the focused pane's line reads `cd <partial>`.
+    popup: Option<Popup>,
+    /// The partial name for which Esc hid the popup; cleared when it changes.
+    popup_dismissed: Option<String>,
     /// Text to type into new panes once their shell is ready (or after a few seconds); it
     /// runs only if it ends in `\r`.
     startup: Vec<(PaneId, String, Instant)>,
@@ -2844,6 +2860,126 @@ impl State {
         self.window.request_redraw();
     }
 
+    /// Recompute the cd popup from the focused pane's cursor row; called on every redraw.
+    fn refresh_popup(&mut self) {
+        let old = self.popup.take();
+        // Something else is on top or has the keyboard.
+        if self.overlay() || self.usage_open || self.switcher.is_some() || self.search.is_some() || self.renaming.is_some() || self.pending_paste.is_some() {
+            return;
+        }
+        let pane = self.focused();
+        let (request, cursor) = {
+            let term = pane.session.term.lock();
+            let row = pane.claude.is_none().then(|| complete::cursor_row(&term)).flatten();
+            (row.and_then(|row| complete::parse_line(&row)), term.grid().cursor.point)
+        };
+        if request.as_ref().map(|r| &r.prefix) != self.popup_dismissed.as_ref() {
+            self.popup_dismissed = None;
+        }
+        let Some(request) = request.filter(|_| self.popup_dismissed.is_none()) else { return };
+        let session = &self.focused().session;
+        if !session::in_foreground(session.pid()) {
+            return;
+        }
+        let (Some(cwd), Some(home)) = (session.cwd(), std::env::var_os("HOME")) else { return };
+        let items = complete::candidates(&request.prefix, complete::folders(&complete::resolve(&request.dir, &cwd, Path::new(&home))));
+        if items.is_empty() {
+            return;
+        }
+        let anchor = (cursor.column.0.saturating_sub(request.prefix.chars().count()), cursor.line.0.max(0) as usize);
+        let (sel, rows) = old.filter(|o| o.request == request && o.items == items).map_or((None, vec![]), |o| (o.sel, o.rows));
+        self.popup = Some(Popup { request, items, sel, rows, anchor });
+    }
+
+    /// Type row `i` of the popup into the shell and close it.
+    fn popup_fill(&mut self, i: usize) {
+        let Some(popup) = self.popup.take() else { return };
+        let Some(name) = popup.items.get(i) else { return };
+        self.focused().session.write(complete::type_bytes(&popup.request.prefix, name));
+        self.reset_blink();
+        self.window.request_redraw();
+    }
+
+    /// Popup keys: true when the popup took the key. `Other` keys fall through to the
+    /// shell and drop the selection, so typing keeps filtering.
+    fn popup_key(&mut self, key: &Key) -> bool {
+        // The line may have changed since the last redraw.
+        self.refresh_popup();
+        let Some(popup) = self.popup.as_mut() else { return false };
+        let key = match key {
+            _ if !self.mods.is_empty() => complete::PopupKey::Other,
+            Key::Named(NamedKey::Tab) => complete::PopupKey::Tab,
+            Key::Named(NamedKey::ArrowUp) => complete::PopupKey::Up,
+            Key::Named(NamedKey::ArrowDown) => complete::PopupKey::Down,
+            Key::Named(NamedKey::Enter) => complete::PopupKey::Enter,
+            Key::Named(NamedKey::Escape) => complete::PopupKey::Esc,
+            _ => complete::PopupKey::Other,
+        };
+        let taken = match complete::next_sel(popup.sel, popup.items.len(), key) {
+            complete::SelStep::Select(sel) => {
+                popup.sel = sel;
+                true
+            }
+            complete::SelStep::Fill(i) => {
+                self.popup_fill(i);
+                true
+            }
+            complete::SelStep::Dismiss => {
+                self.popup_dismissed = Some(popup.request.prefix.clone());
+                self.popup = None;
+                true
+            }
+            complete::SelStep::Pass => {
+                popup.sel = None;
+                false
+            }
+        };
+        if taken {
+            self.window.request_redraw();
+        }
+        taken
+    }
+
+    /// The folder list under the cursor, drawn over the focused pane.
+    fn popup_chrome(&mut self) -> Vec<Chrome> {
+        let mut out = vec![];
+        let Some(popup) = self.popup.as_ref() else { return out };
+        let s = self.scale();
+        let prect = self.focused().rect;
+        let (ox, oy) = self.grid_origin(prect);
+        let (cw, ch) = (self.fonts.cell_w, self.fonts.cell_h);
+        let (px, row_h) = (13.0 * s, 28.0 * s);
+        let items = popup.items.clone();
+        let (sel, anchor) = (popup.sel, popup.anchor);
+        let widest = items.iter().map(|n| self.fonts.run(n, Face::Sans, px, false).width).fold(0.0, f32::max);
+        let w = (widest + 56.0 * s).max(140.0 * s).min(prect.w);
+        let h = items.len() as f32 * row_h + 8.0 * s;
+        let x = (ox + anchor.0 as f32 * cw).min(prect.x + prect.w - w).max(prect.x);
+        let below = oy + (anchor.1 + 1) as f32 * ch;
+        let y = if below + h <= prect.y + prect.h { below } else { (oy + anchor.1 as f32 * ch - h).max(prect.y) };
+        out.push(Chrome::Round { rect: Rect { x: x - s, y: y - s, w: w + 2.0 * s, h: h + 2.0 * s }, radius: 9.0 * s, color: HAIRLINE });
+        out.push(Chrome::Round { rect: Rect { x, y, w, h }, radius: 8.0 * s, color: PANEL });
+        let mut rows = vec![];
+        let mut ry = y + 4.0 * s;
+        for (i, name) in items.iter().enumerate() {
+            let row = Rect { x: x + 4.0 * s, y: ry, w: w - 8.0 * s, h: row_h };
+            if sel == Some(i) {
+                out.push(Chrome::Round { rect: row, radius: 6.0 * s, color: SELECTED });
+            }
+            let ty = ry + (row_h - px * 1.3) / 2.0;
+            out.push(label(x + 10.0 * s, ty, "\u{f07b}".into(), Face::Mono, px, false, theme::MUTED, 20.0 * s));
+            let nw = self.fonts.run(name, Face::Sans, px, false).width;
+            out.push(label(x + 30.0 * s, ty, name.clone(), Face::Sans, px, sel == Some(i), theme::FOREGROUND, w - 40.0 * s));
+            out.push(label(x + 30.0 * s + nw, ty, "/".into(), Face::Sans, px, false, theme::MUTED, 12.0 * s));
+            rows.push(row);
+            ry += row_h;
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            popup.rows = rows;
+        }
+        out
+    }
+
     /// The switcher box, drawn over the panes.
     fn switcher_chrome(&mut self) -> Vec<Chrome> {
         let mut out = vec![];
@@ -3777,6 +3913,8 @@ impl ApplicationHandler<UserEvent> for App {
             search: None,
             pending_paste: None,
             switcher: None,
+            popup: None,
+            popup_dismissed: None,
             startup: vec![],
             badge: 0,
             diff: None,
@@ -4228,6 +4366,9 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
+                if st.popup.is_some() && st.popup_key(&event.logical_key) {
+                    return;
+                }
                 let plain = event.key_without_modifiers();
                 if st.shortcut(&event.logical_key, &plain, event.physical_key, event_loop) {
                     return;
@@ -4306,6 +4447,12 @@ impl ApplicationHandler<UserEvent> for App {
                         None => st.switcher = None,
                     }
                     st.window.request_redraw();
+                    return;
+                }
+                if pressed && button == MouseButton::Left
+                    && let Some(i) = st.popup.as_ref().and_then(|p| p.rows.iter().position(|r| r.contains(x, y)))
+                {
+                    st.popup_fill(i);
                     return;
                 }
                 if pressed && button == MouseButton::Left {
@@ -4597,6 +4744,7 @@ impl ApplicationHandler<UserEvent> for App {
             // An animation must not spin the loop while nothing can be shown.
             WindowEvent::RedrawRequested if st.occluded => {}
             WindowEvent::RedrawRequested => {
+                st.refresh_popup();
                 if st.usage_open {
                     st.ui_hits.clear();
                     let mut chrome = vec![];
@@ -4605,7 +4753,8 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 let chrome = st.chrome();
-                let overlay = st.switcher_chrome();
+                let mut overlay = st.switcher_chrome();
+                overlay.extend(st.popup_chrome());
                 // Hit-boxes were rebuilt: the hand cursor follows panel changes under a still mouse.
                 st.update_pointer();
                 let focused = st.focused_id();
