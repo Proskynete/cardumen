@@ -272,7 +272,7 @@ struct SwitchItem {
 
 const SWITCHER_ROWS: usize = 8;
 
-/// The cd popup: what is being completed, the folders offered, and the chosen row.
+/// The path popup: what is being completed, the names offered, and the chosen row.
 struct Popup {
     request: complete::Request,
     items: Vec<String>,
@@ -2955,7 +2955,7 @@ impl State {
         self.window.request_redraw();
     }
 
-    /// Recompute the cd popup from the focused pane's cursor row; called on every redraw.
+    /// Recompute the path popup from the focused pane's cursor row; called on every redraw.
     fn refresh_popup(&mut self) {
         let old = self.popup.take();
         // Something else is on top or has the keyboard.
@@ -2977,7 +2977,7 @@ impl State {
             return;
         }
         let (Some(cwd), Some(home)) = (session.cwd(), std::env::var_os("HOME")) else { return };
-        let items = complete::candidates(&request.prefix, complete::folders(&complete::resolve(&request.dir, &cwd, Path::new(&home))));
+        let items = complete::candidates(&request.prefix, complete::entries(&complete::resolve(&request.dir, &cwd, Path::new(&home)), request.files));
         if items.is_empty() {
             return;
         }
@@ -3035,7 +3035,7 @@ impl State {
         taken
     }
 
-    /// The folder list under the cursor, drawn over the focused pane.
+    /// The list of names under the cursor, drawn over the focused pane.
     fn popup_chrome(&mut self) -> Vec<Chrome> {
         let mut out = vec![];
         let Some(popup) = self.popup.as_ref() else { return out };
@@ -3062,10 +3062,14 @@ impl State {
                 out.push(Chrome::Round { rect: row, radius: 6.0 * s, color: SELECTED });
             }
             let ty = ry + (row_h - px * 1.3) / 2.0;
-            out.push(label(x + 10.0 * s, ty, "\u{f07b}".into(), Face::Mono, px, false, theme::MUTED, 20.0 * s));
+            let folder = name.strip_suffix('/');
+            let (icon, name) = (if folder.is_some() { "\u{f07b}" } else { "\u{f15b}" }, folder.unwrap_or(name));
+            out.push(label(x + 10.0 * s, ty, icon.into(), Face::Mono, px, false, theme::MUTED, 20.0 * s));
             let nw = self.fonts.run(name, Face::Sans, px, false).width;
-            out.push(label(x + 30.0 * s, ty, name.clone(), Face::Sans, px, sel == Some(i), theme::FOREGROUND, w - 40.0 * s));
-            out.push(label(x + 30.0 * s + nw, ty, "/".into(), Face::Sans, px, false, theme::MUTED, 12.0 * s));
+            out.push(label(x + 30.0 * s, ty, name.to_string(), Face::Sans, px, sel == Some(i), theme::FOREGROUND, w - 40.0 * s));
+            if folder.is_some() {
+                out.push(label(x + 30.0 * s + nw, ty, "/".into(), Face::Sans, px, false, theme::MUTED, 12.0 * s));
+            }
             rows.push(row);
             ry += row_h;
         }

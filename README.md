@@ -81,7 +81,7 @@ Las mismas acciones están en la barra de menús de macOS, con su atajo al lado.
 | Cmd+G | ver el diff completo (clic elige líneas, c comenta, s envía los comentarios a Claude, v ver el archivo) |
 | Cmd+E | PRs/MRs de GitHub y GitLab: míos, por revisar, este repo (clic o ⏎ abre, y copia URL, c checkout en worktree, f filtra por fecha, Tab cambia de sección) |
 | Cmd+F | buscar en el panel (Enter: anterior, Shift+Enter: siguiente, Esc cierra) |
-| Tab, ↓/↑, Enter, Esc | completar carpetas al escribir `cd ` (Tab: la primera; ↓ elige, Esc cierra) |
+| Tab, ↓/↑, Enter, Esc | completar carpetas al escribir `cd `, y también archivos con `ls`, `code` u `open` (Tab: el primero; ↓ elige, Esc cierra) |
 | Cmd+clic, Cmd+hover | abrir un link / previsualizar una imagen / ver un archivo (también `ruta:línea`) |
 | Cmd+U | panel de uso (Esc cierra) |
 | Clic en la tarjeta de Claude | ver su último mensaje completo |
