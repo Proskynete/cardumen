@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Add Cardumen's Claude Code hooks and status line to ~/.claude/settings.json
-(idempotent, keeps a backup).
+"""Add Cardumen's hooks and status line to Claude Code (~/.claude/settings.json) and, when
+Codex is there, its hooks to ~/.codex/hooks.json (idempotent, keeps a backup).
 
 Each hook reports `<pane> <event>` to the Cardumen instance the session runs in. The
 status line reports the plan's limits and then runs the one that was there before.
 Neither does anything outside Cardumen.
 """
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -21,6 +22,8 @@ EVENTS = {
     "StopFailure": "stop",
     "SessionEnd": "end",
 }
+# Codex runs the same hooks, except for a turn that ends in an error.
+CODEX_EVENTS = {name: f"codex:{event}" for name, event in EVENTS.items() if name != "StopFailure"}
 
 
 def command(event: str) -> str:
@@ -50,12 +53,10 @@ def install_status_line(settings: dict) -> bool:
     return True
 
 
-def main() -> None:
-    path = Path.home() / ".claude/settings.json"
-    settings = json.loads(path.read_text()) if path.exists() else {}
-    hooks = settings.setdefault("hooks", {})
-    changed = install_status_line(settings)
-    for name, event in EVENTS.items():
+def install_hooks(hooks: dict, events: dict[str, str]) -> bool:
+    """Put our entry in each event, keeping other tools' hooks; False when already done."""
+    changed = False
+    for name, event in events.items():
         groups = hooks.setdefault(name, [])
         wanted = command(event)
         ours = [g for g in groups if any(MARK in h.get("command", "") for h in g.get("hooks", []))]
@@ -65,15 +66,43 @@ def main() -> None:
         groups[:] = [g for g in groups if g not in ours]
         groups.append({"hooks": [{"type": "command", "command": wanted}]})
         changed = True
-    if not changed:
-        print("hooks already installed")
-        return
+    return changed
+
+
+def update(path: Path, install) -> bool:
+    """Apply `install` to a JSON file, with a backup; False when it changed nothing."""
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    if not install(settings):
+        print(f"hooks already installed in {path}")
+        return False
     if path.exists():
-        backup = path.with_name(f"settings.json.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        backup = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
         shutil.copy2(path, backup)
         print(f"backup: {backup}")
     path.write_text(json.dumps(settings, indent=2) + "\n")
     print(f"hooks installed in {path}")
+    return True
+
+
+def claude(settings: dict) -> bool:
+    status_line = install_status_line(settings)
+    return install_hooks(settings.setdefault("hooks", {}), EVENTS) or status_line
+
+
+def codex(settings: dict) -> bool:
+    return install_hooks(settings.setdefault("hooks", {}), CODEX_EVENTS)
+
+
+def main() -> None:
+    # Each agent makes its folder on its first run: without it, it is not used here.
+    claude_home = Path.home() / ".claude"
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    if claude_home.is_dir():
+        update(claude_home / "settings.json", claude)
+    if codex_home.is_dir() and update(codex_home / "hooks.json", codex):
+        print("Codex: open it once and approve the hooks when it asks")
+    if not claude_home.is_dir() and not codex_home.is_dir():
+        print("neither Claude Code nor Codex found: open one of them once, then run this again")
 
 
 if __name__ == "__main__":

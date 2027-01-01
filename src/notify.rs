@@ -20,10 +20,10 @@ const LISTEN: Duration = Duration::from_secs(30 * 60);
 /// Long-poll wait of each `getUpdates`, in seconds.
 const POLL_WAIT: u64 = 25;
 
-/// The text of the push for a session in tab `tab`. `ask` is the panel's
+/// The text of the push for a session of `agent` in tab `tab`. `ask` is the panel's
 /// "Tool · argument" line while waiting (`None`: the turn ended); `about` is
 /// Claude's description of the call or the file it touches. The argument is dropped.
-pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
+pub fn message(agent: &str, tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
     let mut text = match ask {
         Some(a) => {
             let tool = a.split(" · ").next().unwrap_or("").trim();
@@ -41,7 +41,7 @@ pub fn message(tab: &str, ask: Option<&str>, about: Option<&str>) -> String {
         }
         text.push_str(&body);
     }
-    text.push_str("\n\nResponde a este mensaje para escribirle a Claude.");
+    text.push_str(&format!("\n\nResponde a este mensaje para escribirle a {agent}."));
     text
 }
 
@@ -477,11 +477,11 @@ mod tests {
 
     #[test]
     fn messages_hide_arguments() {
-        let m = message("api", Some("Bash · TOKEN=abc npm test"), Some("Corre los tests"));
+        let m = message("Claude", "api", Some("Bash · TOKEN=abc npm test"), Some("Corre los tests"));
         assert_eq!(m, "⏳ Cardumen · api\nTe espera: Bash\nCorre los tests\n\nResponde a este mensaje para escribirle a Claude.");
         assert!(!m.contains("TOKEN"));
-        assert!(message("api", Some(""), None).starts_with("⏳ Cardumen · api\nTe espera\n\n"));
-        assert!(message("api", None, None).starts_with("✅ Cardumen · api\nLista\n"));
+        assert!(message("Claude", "api", Some(""), None).starts_with("⏳ Cardumen · api\nTe espera\n\n"));
+        assert!(message("Claude", "api", None, None).starts_with("✅ Cardumen · api\nLista\n"));
 
         let hook = |v: Value| about(&v);
         assert_eq!(hook(json!({"tool_input": {"command": "rm -rf x", "description": "Borra el build\nviejo"}})), Some("Borra el build".into()));
@@ -505,10 +505,10 @@ mod tests {
 
     #[test]
     fn done_carries_claudes_last_message() {
-        let m = message("api", None, Some("Terminé. ¿Apruebas el diseño así?"));
+        let m = message("Claude", "api", None, Some("Terminé. ¿Apruebas el diseño así?"));
         assert_eq!(m, "✅ Cardumen · api\nLista\nTerminé. ¿Apruebas el diseño así?\n\nResponde a este mensaje para escribirle a Claude.");
         let long = "á".repeat(4000);
-        let m = message("api", None, Some(&long));
+        let m = message("Claude", "api", None, Some(&long));
         assert!(m.chars().count() < 4096 && m.contains('…'));
     }
 
@@ -518,7 +518,7 @@ mod tests {
     fn real_push() {
         let bot = bot(&crate::config::load().notify).expect("[notify] configured");
         let md = "Prueba de **HTML** desde `cargo test`.\n\n## Qué cambia\n- Negrita, `código` y a < b & c\n- Bloque:\n```sh\ncargo test real_push -- --ignored\n```\n¿Se ve bien?";
-        let text = message("prueba", None, Some(md));
+        let text = message("Claude", "prueba", None, Some(md));
         let params = [("chat_id", bot.chat.clone()), ("text", html_message(&text)), ("parse_mode", "HTML".into())];
         let sent = call(&bot, "sendMessage", &params, 10);
         assert!(sent.is_ok(), "{sent:?}");

@@ -182,11 +182,18 @@ impl Pane {
         !self.seen && self.agent.is_some_and(|c| c.phase == status::Phase::Done)
     }
 
-    /// Context of the open Claude session: tokens in use, the size they are measured
+    fn agent_name(&self) -> &'static str {
+        self.agent.map_or("Agente", |a| a.agent.name())
+    }
+
+    /// Context of the open session: tokens in use, the size they are measured
     /// against and the percentage.
     fn context_use(&self, configured: Option<u64>) -> Option<(u64, u64, u64)> {
-        let used = self.context_tokens.filter(|_| self.agent.is_some())?;
-        let window = context::context_window(used, configured, self.window);
+        let (agent, used) = (self.agent?.agent, self.context_tokens?);
+        let window = match agent {
+            agent::Agent::Claude => context::context_window(used, configured, self.window),
+            agent::Agent::Codex => self.window.filter(|w| *w > 0)?,
+        };
         Some((used, window, (used * 100 / window).min(100)))
     }
 }
@@ -790,7 +797,7 @@ impl State {
                         status::Phase::Done if pane.is_some_and(Pane::unread) => (SUCCESS, format!("lista sin leer · {}", status::elapsed(st.since))),
                         status::Phase::Done => (theme::MUTED, format!("lista · {}", status::elapsed(st.since))),
                     },
-                    None => (theme::MUTED, "sin Claude".into()),
+                    None => (theme::MUTED, "sin agente".into()),
                 };
                 if pct.is_some() {
                     detail.push_str(" ·");
@@ -1039,7 +1046,7 @@ impl State {
         let id = self.focused_id();
         let Some(pane) = self.panes.get(&id) else { return y };
         let ctx = pane.ctx.clone();
-        let (phase, ask, last, model) = (pane.agent.map(|c| c.phase), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
+        let (agent, phase, ask, last, model) = (pane.agent_name(), pane.agent.map(|c| c.phase), pane.ask.clone(), pane.last_message.clone(), pane.model.clone());
         let (ci_fetching, ci_notice) = (pane.ci_fetching, pane.ci_notice.clone());
 
         let section = |out: &mut Vec<Chrome>, y: &mut f32, t: &str| {
@@ -1105,7 +1112,7 @@ impl State {
         }
 
         // Claude.
-        section(out, &mut y, "Claude");
+        section(out, &mut y, agent);
         if let Some(m) = model.filter(|_| phase.is_some()) {
             out.push(label(left, y, m, Face::Sans, 11.5 * s, false, theme::MUTED, tw));
             y += 24.0 * s;
@@ -1119,7 +1126,7 @@ impl State {
             (_, _, Some(msg)) => (None, Some(msg)),
             (Some(status::Phase::Done), _, None) => (Some(("lista", SUCCESS)), None),
             (Some(_), _, None) => (Some(("trabajando", theme::ACCENT)), None),
-            (None, _, None) => (None, Some("Sin sesión de Claude en este panel.".into())),
+            (None, _, None) => (None, Some("Sin agente en este panel.".into())),
         };
         let mut lines = text.as_ref().map(|t| self.wrap_md(t, body_px, tw - 24.0 * s)).unwrap_or_default();
         let cut = lines.len() > 8;
@@ -1199,7 +1206,7 @@ impl State {
                 if ci_fetching {
                     ci_lines.push(("Buscando el log…".into(), theme::MUTED, false));
                 } else if phase.is_some() {
-                    ci_lines.push(("Enviar a Claude ›".into(), theme::ACCENT, true));
+                    ci_lines.push((format!("Enviar a {agent} ›"), theme::ACCENT, true));
                 }
             }
             let card_h = 20.0 * s + 24.0 * s + line_h + 20.0 * s * ci_lines.len() as f32;
@@ -2109,9 +2116,9 @@ impl State {
 
     /// Why a CI failure cannot be sent to this pane now: while Claude waits, Enter would answer it.
     fn ci_blocked(&self, id: PaneId) -> Option<String> {
-        match self.panes.get(&id).and_then(|p| p.agent).map(|c| c.phase) {
-            None => Some("Aquí ya no hay una sesión de Claude".into()),
-            Some(status::Phase::Waiting) => Some("Claude espera tu respuesta".into()),
+        match self.panes.get(&id).and_then(|p| p.agent) {
+            None => Some("Aquí ya no hay un agente abierto".into()),
+            Some(a) if a.phase == status::Phase::Waiting => Some(format!("{} espera tu respuesta", a.agent.name())),
             Some(_) => None,
         }
     }
@@ -2207,6 +2214,20 @@ impl State {
         self.window.request_redraw();
     }
 
+    /// Take in a report of an agent's limits, and push the ones that got near.
+    fn merge_limits(&mut self, new: limits::Limits) {
+        let before = self.limits.clone();
+        let near = self.limits.merge(new);
+        if !near.is_empty() && self.away() {
+            for (agent, w) in near {
+                notify::alert(&self.config.notify, notify::limit_message(agent.name(), &w.name(), &w.status(epoch_now())));
+            }
+        }
+        if self.limits != before {
+            self.window.request_redraw();
+        }
+    }
+
     /// Nobody is looking at Cardumen: focused but untouched for the whole delay counts too.
     fn away(&self) -> bool {
         !self.window_focused || notify::idle_secs() >= self.config.notify.after as f64
@@ -2228,7 +2249,7 @@ impl State {
         let tab = self.tabs.list.iter().position(|t| t.root.leaves().contains(&id)).map(|i| self.tab_title(i)).unwrap_or_else(|| self.pane_label(id));
         // Waiting: what the tool asks. Done: Claude's closing message, the question it may end with.
         let about = if waiting { pane.about.as_deref() } else { pane.last_message.as_deref() };
-        let text = notify::message(&tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, about);
+        let text = notify::message(pane.agent_name(), &tab, if waiting { Some(pane.ask.as_deref().unwrap_or("")) } else { None }, about);
         notify::send(&self.config.notify, self.proxy.clone(), id, state.since, text, waiting);
     }
 
@@ -2312,7 +2333,7 @@ impl State {
             return;
         };
         if self.panes.get(&pane).is_none_or(|p| p.agent.is_none()) {
-            self.diff_notice("Ese panel no tiene una sesión de Claude", true);
+            self.diff_notice("Ese panel no tiene un agente abierto", true);
             return;
         }
         let prompt = review::prompt(comments);
@@ -2736,7 +2757,8 @@ impl State {
                 (Some((t, false)), _) => (t.clone(), theme::ACCENT),
                 (None, Some(last)) => {
                     let n = comments.len();
-                    (format!("{n} {} · {} · s enviar a Claude · u deshacer", if n == 1 { "comentario" } else { "comentarios" }, last.text), theme::FOREGROUND)
+                    let to = self.panes.get(&v.pane).map_or("Agente", Pane::agent_name);
+                    (format!("{n} {} · {} · s enviar a {to} · u deshacer", if n == 1 { "comentario" } else { "comentarios" }, last.text), theme::FOREGROUND)
                 }
                 (None, None) => ("clic elige línea (Shift+clic rango) · c comentar · v ver archivo".into(), theme::MUTED),
             };
@@ -4249,23 +4271,16 @@ impl ApplicationHandler<UserEvent> for App {
                             p.model = t.model.or(p.model.take());
                             p.context_tokens = t.context.or(p.context_tokens);
                             p.generated = t.generated.or(p.generated);
+                            p.window = t.window.or(p.window);
                         }
+                        st.merge_limits(t.limits);
                     }
                 }
                 st.window.request_redraw();
                 return;
             }
             UserEvent::Limits(new) => {
-                let before = st.limits.clone();
-                let near = st.limits.merge(new);
-                if !near.is_empty() && st.away() {
-                    for (agent, w) in near {
-                        notify::alert(&st.config.notify, notify::limit_message(agent.name(), &w.name(), &w.status(epoch_now())));
-                    }
-                }
-                if st.limits != before {
-                    st.window.request_redraw();
-                }
+                st.merge_limits(new);
                 return;
             }
             UserEvent::Status(id, phase, hook) => {
@@ -4283,14 +4298,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if !hook.subagent {
                     pane.window = hook.window.or(pane.window);
-                    pane.conversation = session_file::Conversation::follow(pane.conversation.take(), hook.transcript.clone(), hook.bypass);
+                    pane.conversation = session_file::Conversation::follow(pane.conversation.take(), hook.agent, hook.transcript.clone(), hook.bypass);
                 }
                 if phase.is_none() {
                     pane.conversation = None;
                     // The session ended (also on /clear): its numbers are not the next one's.
                     (pane.window, pane.context_tokens, pane.generated) = (None, None, None);
-                } else if let Some(path) = hook.transcript.clone() {
-                    let _ = st.ctx_tx.send(context::Request::Transcript(id, path));
+                } else if let Some(path) = hook.transcript.clone().filter(|_| !hook.subagent || hook.agent == agent::Agent::Claude) {
+                    // A Codex subagent has its own transcript; Claude's hooks give the session's.
+                    let _ = st.ctx_tx.send(context::Request::Transcript(id, hook.agent, path));
                 }
                 if matches!(phase, Some(status::Phase::Done | status::Phase::Waiting)) {
                     let _ = st.ctx_tx.send(context::Request::Refresh(id));
@@ -4300,7 +4316,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let phase = if hook.start && prev.is_some() { prev } else { phase };
                 if prev != phase {
                     let since = Instant::now();
-                    pane.agent = phase.map(|phase| status::State { agent: agent::Agent::Claude, phase, since });
+                    pane.agent = phase.map(|phase| status::State { agent: hook.agent, phase, since });
                     let notify = &st.config.notify;
                     let wanted = match phase {
                         Some(status::Phase::Waiting) => true,
@@ -4725,7 +4741,7 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(UiHit::ClaudeMessage) => {
                             st.commit_rename();
                             if let Some(text) = st.panel_text.clone() {
-                                let title = format!("Claude · {}", st.tab_title(st.tabs.active));
+                                let title = format!("{} · {}", st.focused().agent_name(), st.tab_title(st.tabs.active));
                                 st.open_text(title, text);
                             }
                             return;
@@ -5206,7 +5222,7 @@ fn main() {
     menu::forward(proxy.clone());
     let socket = status::socket_path();
     if let Err(e) = status::listen(socket.clone(), proxy.clone()) {
-        eprintln!("cardumen: status socket unavailable ({e}); the sidebar will not show Claude Code states");
+        eprintln!("cardumen: status socket unavailable ({e}); the sidebar will not show the agents' states");
     }
     let startup_log = std::env::var_os("CARDUMEN_STARTUP_LOG").map(|_| started);
     let mut app = App { socket: socket.clone(), config, proxy, state: None, startup_log, menu: None };

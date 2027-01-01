@@ -16,7 +16,8 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 - **Pestañas y paneles**: pestañas que se arrastran como en Warp, se renombran (también desde el título del panel) y se cierran con `×`; paneles divididos que se anidan y cambian de tamaño arrastrando el espacio entre ellos. Al reabrir, la ventana vuelve al mismo lugar.
 - **Barra de menús nativa**: Archivo, Edición, Ver, Ventana y Ayuda con cada acción y su atajo al lado, búsqueda de Ayuda incluida; *Acerca de Cardumen* muestra la versión y *Ajustes…* abre tu `config.toml`.
 - **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera*, está *lista sin leer* (terminó y no la has visto) o *lista*, desde hace cuánto y cuánto contexto lleva usado. El ícono del Dock muestra cuántas te esperan o están sin leer, y rebota si una te espera mientras estás en otra app.
-- **Límites de tu plan a la vista**: el panel *Resumen* muestra cuánto llevas usado de la ventana de 5 horas y de la de 7 días. Desde el 80% dice a qué hora se reinicia y avisa también al pie del sidebar. Es lo que informa Claude Code: sin consultas a la red ni credenciales.
+- **También con Codex**: una sesión de Codex se sigue igual que una de Claude Code: estado, *Resumen*, contexto, límites, avisos al teléfono y `codex resume` al reabrir. El panel de *Uso* es solo de Claude Code.
+- **Límites de tu plan a la vista**: el panel *Resumen* muestra cuánto llevas usado de la ventana de 5 horas y de la de 7 días. Desde el 80% dice a qué hora se reinicia y avisa también al pie del sidebar. Es lo que informa cada agente: sin consultas a la red ni credenciales.
 - **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje (clic para verlo completo), el contexto usado (con aviso y un clic para compactar desde el 80%) y los tokens generados, el PR/MR y qué cambió en el código.
 - **CI en rojo, directo a Claude**: sigue el CI también en las pestañas que no estás viendo. Si falla, la sesión muestra *✗ CI* y vuelve a quedar sin leer. *Enviar a Claude ›*, en la tarjeta del PR, le manda el final del log de los jobs que fallaron (el log, solo en GitHub Actions).
 - **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
@@ -45,13 +46,13 @@ brew install rustup gh            # glab en vez de (o además de) gh para GitLab
 rustup default stable
 git clone git@github.com:Proskynete/cardumen.git && cd cardumen
 scripts/bundle.sh --install       # compila Cardumen.app y la instala en /Applications
-scripts/install-hooks.py          # hooks y status line de Claude Code: estados y límites
+scripts/install-hooks.py          # hooks de Claude Code y de Codex, y status line: estados y límites
 gh auth login                     # o: glab auth login
 ```
 
-`install-hooks.py` agrega hooks a `~/.claude/settings.json` (con respaldo, sin tocar los que ya tengas). Fuera de Cardumen no hacen nada.
+`install-hooks.py` agrega hooks a `~/.claude/settings.json` y, si usas Codex, a `~/.codex/hooks.json` (con respaldo, sin tocar los que ya tengas). Fuera de Cardumen no hacen nada. Codex te pide aprobarlos la primera vez que lo abras.
 
-También envuelve tu status line: le pasa a Cardumen los límites de tu plan y después ejecuta la que ya tenías, que se sigue viendo igual. Si otra herramienta reemplaza la status line, los límites dejan de actualizarse y desaparecen; vuelve a correr el script.
+También envuelve tu status line de Claude Code: le pasa a Cardumen los límites de tu plan y después ejecuta la que ya tenías, que se sigue viendo igual. Si otra herramienta reemplaza la status line, los límites dejan de actualizarse y desaparecen; vuelve a correr el script.
 
 La primera instalación también crea `~/.config/cardumen/config.toml` con todas las opciones comentadas, y cada instalación, nueva o actualización, deja al lado `config.example.toml` con la lista completa y al día (ver [Configuración](#configuración)).
 

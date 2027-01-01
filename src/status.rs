@@ -1,4 +1,4 @@
-//! Claude Code session state, reported by hooks over a Unix socket.
+//! State of each agent's session, reported by its hooks over a Unix socket.
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -36,6 +36,7 @@ pub fn transition(event: &str) -> Option<Option<Phase>> {
 /// What a hook's JSON payload tells us beyond the state.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Hook {
+    pub agent: Agent,
     /// Permission request summary, e.g. "Bash · git push".
     pub ask: Option<String>,
     /// Claude's description of the call, or the file it touches (for the phone push).
@@ -51,11 +52,11 @@ pub struct Hook {
     pub start: bool,
 }
 
-/// Parse `<pane id> <event> [<hook json>]`.
+/// Parse `<pane id> <event> [<hook json>]`; the event says which agent it is.
 pub fn parse(line: &str) -> Option<(PaneId, Option<Phase>, Hook)> {
     let mut parts = line.trim().splitn(3, ' ');
     let pane = parts.next()?.parse().ok()?;
-    let event = parts.next()?.trim();
+    let (agent, event) = Agent::of_event(parts.next()?.trim())?;
     let state = transition(event)?;
     let json: Option<serde_json::Value> = parts.next().and_then(|j| serde_json::from_str(j).ok());
     let mut hook = json.map_or_else(Hook::default, |v| Hook {
@@ -65,8 +66,9 @@ pub fn parse(line: &str) -> Option<(PaneId, Option<Phase>, Hook)> {
         window: v["context_window"]["context_window_size"].as_u64(),
         bypass: v["permission_mode"].as_str().map(|m| m == "bypassPermissions"),
         subagent: !v["agent_id"].is_null(),
-        start: false,
+        ..Hook::default()
     });
+    hook.agent = agent;
     hook.start = event == "start";
     Some((pane, state, hook))
 }
@@ -183,6 +185,10 @@ mod tests {
         assert_eq!(bypass(r#"{"permission_mode":"default"}"#), Some(false));
         assert_eq!(bypass("{}"), None);
         assert!(parse(r#"4 tool {"agent_id":"a1"}"#).unwrap().2.subagent);
+        let codex = parse(r#"7 codex:waiting {"tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
+        assert_eq!((codex.1, codex.2.agent, codex.2.ask.as_deref()), (Some(Phase::Waiting), Agent::Codex, Some("Bash · ls")));
+        assert_eq!(parse("7 codex:end").unwrap().1, None);
+        assert_eq!(parse("7 other:stop"), None);
         assert_eq!(parse("1 dance"), None);
         assert_eq!(parse("x waiting"), None);
         assert_eq!(parse(""), None);

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::agent::Agent;
+use crate::limits::Limits;
 use crate::layout::PaneId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -358,13 +360,14 @@ pub fn permission_summary(hook: &Value) -> Option<String> {
         .iter()
         .find_map(|k| input[*k].as_str())
         .unwrap_or("");
+    // Codex's apply_patch: its first line says nothing, the next one names the file.
+    let arg = arg.strip_prefix("*** Begin Patch\n").unwrap_or(arg).trim_start_matches("*** ");
     let arg: String = arg.lines().next().unwrap_or("").chars().take(160).collect();
     Some(if arg.is_empty() { tool.to_string() } else { format!("{tool} · {arg}") })
 }
 
-/// Last assistant text, and the model and effort of the last reply, in a Claude
-/// Code transcript (reads only the tail).
-pub fn transcript_tail(path: &Path) -> Transcript {
+/// What an agent's transcript says last (reads only the tail).
+pub fn transcript_tail(agent: Agent, path: &Path) -> Transcript {
     let tail = (|| {
         let mut file = std::fs::File::open(path).ok()?;
         let len = file.metadata().ok()?.len();
@@ -374,7 +377,40 @@ pub fn transcript_tail(path: &Path) -> Transcript {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     })()
     .unwrap_or_default();
-    Transcript { text: last_text_in(&tail), model: last_model_in(&tail), context: last_context_in(&tail), generated: None }
+    match agent {
+        Agent::Claude => Transcript { text: last_text_in(&tail), model: last_model_in(&tail), context: last_context_in(&tail), ..Transcript::default() },
+        Agent::Codex => codex_tail(&tail),
+    }
+}
+
+/// The same from a Codex rollout, which also has the running output total, the size of the
+/// context window and the plan's limits.
+fn codex_tail(jsonl: &str) -> Transcript {
+    let mut t = Transcript::default();
+    for v in jsonl.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let p = &v["payload"];
+        match (v["type"].as_str(), p["type"].as_str()) {
+            (Some("response_item"), Some("message")) if t.text.is_none() && p["role"] == "assistant" => {
+                let parts: Vec<&str> = p["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+                t.text = Some(parts.join("\n").trim().to_string()).filter(|s| !s.is_empty());
+            }
+            (Some("event_msg"), Some("token_count")) => {
+                let info = &p["info"];
+                t.context = t.context.or(info["last_token_usage"]["input_tokens"].as_u64().filter(|n| *n > 0));
+                t.generated = t.generated.or(info["total_token_usage"]["output_tokens"].as_u64());
+                t.window = t.window.or(info["model_context_window"].as_u64());
+                if t.limits == Limits::default() {
+                    t.limits = Limits::read(Agent::Codex, &p["rate_limits"]);
+                }
+            }
+            (Some("turn_context"), _) if t.model.is_none() => {
+                let effort = p["effort"].as_str().or(p["collaboration_mode"]["settings"]["reasoning_effort"].as_str());
+                t.model = p["model"].as_str().map(|m| effort.map_or(m.to_string(), |e| format!("{m} · {e}")));
+            }
+            _ => {}
+        }
+    }
+    t
 }
 
 #[derive(Default, PartialEq, Debug)]
@@ -386,6 +422,10 @@ pub struct Transcript {
     pub context: Option<u64>,
     /// Output tokens of every reply so far.
     pub generated: Option<u64>,
+    /// Size of the context window, when the transcript says it.
+    pub window: Option<u64>,
+    /// The plan's limits, when the transcript has them.
+    pub limits: Limits,
 }
 
 /// Prompt size of the last assistant reply with real usage (placeholders carry zeros).
@@ -657,8 +697,8 @@ pub enum Request {
     /// The window got the focus back, maybe from merging a PR in the browser: look up the
     /// PRs of the panes on screen now.
     Focused,
-    /// Read Claude's last message and model from this transcript.
-    Transcript(PaneId, PathBuf),
+    /// Read the agent's last message, model and numbers from this transcript.
+    Transcript(PaneId, Agent, PathBuf),
 }
 
 pub enum Update {
@@ -717,9 +757,11 @@ fn worker(
             }
             Ok(Request::Visible(v)) => visible = v,
             Ok(Request::Focused) => focused = true,
-            Ok(Request::Transcript(id, path)) => {
-                let mut t = transcript_tail(&path);
-                t.generated = sums.entry(path.clone()).or_default().update(&path);
+            Ok(Request::Transcript(id, agent, path)) => {
+                let mut t = transcript_tail(agent, &path);
+                if agent == Agent::Claude {
+                    t.generated = sums.entry(path.clone()).or_default().update(&path);
+                }
                 if t != Transcript::default() && !send(Update::Transcript(id, t)) {
                     return;
                 }
@@ -1105,6 +1147,26 @@ mod tests {
         let open = parse_list(gl, glab_mr).unwrap();
         assert_eq!((open.total, open.list[1].state), (2, PrState::Draft));
         assert_eq!(parse_list("[]", gh_pr).unwrap(), OpenPrs::default());
+    }
+
+    #[test]
+    fn codex_rollout() {
+        let rollout = [
+            r#"{"type":"turn_context","payload":{"model":"gpt-5-codex","effort":"high","collaboration_mode":{"settings":{"reasoning_effort":null}}}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Primero."}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":67},"last_token_usage":{"input_tokens":12345,"cached_input_tokens":1000},"model_context_window":258400},"rate_limits":{"limit_id":"codex","primary":{"used_percent":37.4,"window_minutes":300,"resets_at":1999999999},"secondary":null}}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Listo."}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"gracias"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#,
+            "{\"cut",
+        ];
+        let t = codex_tail(&rollout.join("\n"));
+        assert_eq!((t.text.as_deref(), t.model.as_deref()), (Some("Listo."), Some("gpt-5-codex · high")));
+        assert_eq!((t.context, t.generated, t.window), (Some(12_345), Some(67), Some(258_400)));
+        assert_eq!(t.limits.of(Agent::Codex, 0).len(), 1);
+        assert_eq!(codex_tail(""), Transcript::default());
+        let patch: Value = serde_json::json!({"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: src/a.rs\n@@"}});
+        assert_eq!(permission_summary(&patch).as_deref(), Some("apply_patch · Update File: src/a.rs"));
     }
 
     #[test]

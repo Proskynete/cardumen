@@ -13,13 +13,6 @@ const WARN: u8 = 80;
 const SAME_WINDOW: i64 = 60;
 
 impl Agent {
-    /// The word that marks its reports on the socket: `<pane id> <event> <json>`.
-    fn event(self) -> &'static str {
-        match self {
-            Agent::Claude => "limits",
-        }
-    }
-
     /// Its JSON as windows; one with a field missing is left out.
     fn windows(self, v: &serde_json::Value) -> Vec<Window> {
         match self {
@@ -31,6 +24,15 @@ impl Agent {
                     Some(Window::new(hours, w["used_percentage"].as_f64()?, w["resets_at"].as_f64()? as i64))
                 })
                 .collect(),
+            // The `rate_limits` of its transcript. Those of a single model have another id.
+            Agent::Codex if v["limit_id"].as_str().is_none_or(|id| id == "codex") => ["primary", "secondary"]
+                .into_iter()
+                .filter_map(|key| {
+                    let w = &v[key];
+                    Some(Window::new((w["window_minutes"].as_u64()? / 60) as u32, w["used_percent"].as_f64()?, w["resets_at"].as_i64()?))
+                })
+                .collect(),
+            Agent::Codex => vec![],
         }
     }
 }
@@ -70,15 +72,22 @@ impl Window {
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub struct Limits(Vec<(Agent, Window)>);
 
-/// Parse a report; `None` if it is another line or has no limits.
+/// Parse Claude Code's report, `<pane id> limits <json>`; `None` if it is another line or has
+/// no limits.
 pub fn parse(line: &str) -> Option<Limits> {
     let (event, json) = line.trim().split_once(' ')?.1.split_once(' ')?;
-    let agent = Agent::ALL.into_iter().find(|a| a.event() == event)?;
-    let windows = agent.windows(&serde_json::from_str(json).ok()?);
-    (!windows.is_empty()).then(|| Limits(windows.into_iter().map(|w| (agent, w)).collect()))
+    if event != "limits" {
+        return None;
+    }
+    Some(Limits::read(Agent::Claude, &serde_json::from_str(json).ok()?)).filter(|l| *l != Limits::default())
 }
 
 impl Limits {
+    /// The windows in an agent's own JSON; empty when it has none.
+    pub fn read(agent: Agent, v: &serde_json::Value) -> Self {
+        Limits(agent.windows(v).into_iter().map(|w| (agent, w)).collect())
+    }
+
     /// Take a report in. An idle session repeats old values, and usage only goes up inside a
     /// window: a later window replaces this one, the same one keeps the highest value.
     /// Returns the windows that got near their limit with this report: each one only once.
@@ -147,6 +156,21 @@ mod tests {
         for other in [r#"1 limits {"cwd":"/x"}"#, r#"1 limits {"rate_limits":{"five_hour":{"used_percentage":3}}}"#, "1 limits {", "1 limits", r#"1 stop {"rate_limits":{}}"#, ""] {
             assert_eq!(parse(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn reads_what_codex_writes() {
+        let read = |json: &str| Limits::read(Agent::Codex, &serde_json::from_str(json).unwrap());
+        let w = |hours, used, resets_at| (Agent::Codex, Window { hours, used, resets_at });
+        let both = r#"{"limit_id":"codex","primary":{"used_percent":37.4,"window_minutes":300,"resets_at":1999999999},"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1999999990}}"#;
+        assert_eq!(read(both), Limits(vec![w(5, 37, 1_999_999_999), w(168, 12, 1_999_999_990)]));
+        assert_eq!(read(&both.replace("\"codex\"", "\"one-model\"")), Limits::default());
+        assert_eq!(read(r#"{"limit_id":null,"primary":{"used_percent":1,"window_minutes":null,"resets_at":5},"secondary":null}"#), Limits::default());
+        // Each agent has its own windows.
+        let mut l = limits(&[(5, 84, 1_000)]);
+        l.merge(read(both));
+        assert_eq!((l.of(Agent::Claude, NOW).len(), l.of(Agent::Codex, NOW).len()), (1, 2));
+        assert_eq!(l.warnings(NOW).len(), 1);
     }
 
     #[test]
