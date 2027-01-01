@@ -4,7 +4,7 @@
 Reopen Cardumen where it was left: tabs, names, panes and folders.
 ## Requirements
 ### Requirement: Save the session
-The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions and the share of each pane, each pane's working directory, the active tab, the focused pane of each tab, whether the sidebar and the Resumen panel are visible, and the last limits reported for each agent's plan. For a pane with an open Claude Code session it SHALL also save the path of its transcript and whether the last permission mode reported was `bypassPermissions`; both SHALL be dropped when that session ends. A conversation offered on launch and not resumed SHALL stay saved for that pane until another session starts there. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback, window geometry and the text of conversations SHALL NOT be saved.
+The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions and the share of each pane, each pane's working directory, the active tab, the focused pane of each tab, whether the sidebar and the Resumen panel are visible, the last limits reported for each agent's plan, and the position and size of the window the last time it was outside full screen. For a pane with an open Claude Code session it SHALL also save the path of its transcript and whether the last permission mode reported was `bypassPermissions`; both SHALL be dropped when that session ends. A conversation offered on launch and not resumed SHALL stay saved for that pane until another session starts there. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback and the text of conversations SHALL NOT be saved.
 
 #### Scenario: Save after a split
 - **WHEN** the user splits a pane with Cmd+D
@@ -43,6 +43,21 @@ On launch, when `session.json` is valid, the system SHALL recreate its tabs in o
 #### Scenario: Banner once
 - **WHEN** a session with three panes is restored
 - **THEN** only the first tab's first pane shows the welcome banner
+
+### Requirement: Restore the window
+On launch the window SHALL open with its saved position and size, no bigger than its screen. When no screen shows at least 100 points of its title bar, or nothing was saved, it SHALL open at 1320 × 820 points where macOS places it. It SHALL NOT open in full screen.
+
+#### Scenario: Same place
+- **WHEN** the user moves the window to the right half of the screen, quits and opens Cardumen
+- **THEN** the window is in that half with the same size
+
+#### Scenario: Screen unplugged
+- **WHEN** the window was on a second screen that is no longer connected
+- **THEN** it opens on a connected screen at the default size
+
+#### Scenario: Quit in full screen
+- **WHEN** the user quits with the window in full screen
+- **THEN** the next launch opens the window as it was before full screen
 
 ### Requirement: Fall back on a bad session file
 When `session.json` is missing, unreadable, not valid JSON, of an unknown version, or has no tabs, the system SHALL start with one tab as if no session existed, without crashing. Out-of-range active-tab or focused-pane indices SHALL be clamped to the last valid one.
