@@ -5,10 +5,8 @@ updates:
     schedule:
       interval: semiannually
     commit-message:
-      prefix: "📦 chore"
+      prefix: "chore"
       include: scope
-    labels:
-      - "📦 Dependencies"
     open-pull-requests-limit: 10
     groups:
       graphics:
@@ -25,8 +23,5 @@ updates:
     schedule:
       interval: semiannually
     commit-message:
-      prefix: "👷 ci"
-    labels:
-      - "📦 Dependencies"
-      - "🚀 CI/CD"
+      prefix: "ci"
     open-pull-requests-limit: 5
