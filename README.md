@@ -17,6 +17,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 - **Barra de menús nativa**: Archivo, Edición, Ver, Ventana y Ayuda con cada acción y su atajo al lado, búsqueda de Ayuda incluida; *Acerca de Cardumen* muestra la versión y *Ajustes…* abre tu `config.toml`.
 - **Sesiones de Claude Code a la vista**: un sidebar agrupa los paneles por proyecto y muestra si cada sesión está *trabajando*, *te espera*, está *lista sin leer* (terminó y no la has visto) o *lista*, desde hace cuánto y cuánto contexto lleva usado. El ícono del Dock muestra cuántas te esperan o están sin leer, y rebota si una te espera mientras estás en otra app.
 - **Retomar una sesión en segundos**: el panel *Resumen* muestra en qué paso va (Spec → Tareas → PR → Review → Merge, leído de OpenSpec y del PR/MR), qué te pidió Claude o su último mensaje (clic para verlo completo), el contexto usado (con aviso y un clic para compactar desde el 80%) y los tokens generados, el PR/MR y qué cambió en el código.
+- **CI en rojo, directo a Claude**: sigue el CI también en las pestañas que no estás viendo. Si falla, la sesión muestra *✗ CI* y vuelve a quedar sin leer. *Enviar a Claude ›*, en la tarjeta del PR, le manda el final del log de los jobs que fallaron (el log, solo en GitHub Actions).
 - **PRs y MRs de GitHub y GitLab juntos** (Cmd+E): *Míos*, *Por revisar* y *Este repo*, con CI, revisores, comentarios y descripción. Filtro por fecha (7 días, 30 días, 90 días, 1 año), clic para abrir y checkout en un worktree. Usa `gh` y `glab`.
 - **Diff completo con comentarios para Claude** (Cmd+G): eliges líneas, las comentas y Cardumen le manda todos los comentarios a la sesión de Claude como un solo prompt.
 - **Visor de archivos**: Cmd+clic en cualquier ruta, también `src/main.rs:120`, abre el archivo en esa línea, con números de línea y resaltado básico.
@@ -31,7 +32,7 @@ Usé Warp durante años, pero cada vez pesaba más (cerca de 1 GB de RAM), traí
 
 - ~50 MB de memoria con 5 pestañas y 6 paneles, menos de 0.5% de CPU en reposo y el primer frame en ~280 ms (Apple M1). A eso se suman las imágenes de la ventana, que dependen de la pantalla: ~34 MB en una Retina.
 - `scripts/budget.sh` lo comprueba: abre Cardumen con 5 pestañas de prueba (sin tocar tu sesión) y falla si el primer frame pasa de 300 ms, la memoria de la app de 60 MB o la CPU en reposo de 0.5%, también con la ventana oculta. Las imágenes de la ventana las muestra aparte.
-- Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab` (cada 2 minutos por rama, y al abrir el dashboard) y, si los configuras, los avisos a tu bot de Telegram.
+- Sin telemetría. Lo único que sale de tu máquina son las consultas de PR/MR que hace `gh`/`glab` (cada 2 minutos por rama, al abrir el dashboard y al enviar a Claude el log de un CI fallido) y, si los configuras, los avisos a tu bot de Telegram.
 - El trabajo pesado (git, transcripts, PRs) corre en threads aparte; el panel de uso lee 3.6 GB de transcripts la primera vez (~5 s) y después solo lo nuevo (~30 ms).
 
 ## Instalación
