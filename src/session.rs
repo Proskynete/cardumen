@@ -19,7 +19,7 @@ use crate::layout::PaneId;
 pub enum UserEvent {
     Term(PaneId, Event),
     /// Claude Code state reported by a hook; `None` = session ended.
-    Status(PaneId, Option<crate::status::Claude>, crate::status::Hook),
+    Status(PaneId, Option<crate::status::Phase>, crate::status::Hook),
     /// The limits of an agent's plan, as one of its sessions reports them.
     Limits(crate::limits::Limits),
     Context(crate::context::Update),
