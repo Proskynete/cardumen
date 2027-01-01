@@ -3750,7 +3750,7 @@ impl State {
     fn snapshot(&self, with_cwd: bool) -> session_file::Saved {
         let cwd = |id: PaneId| if with_cwd { self.panes.get(&id).and_then(|p| p.session.cwd()) } else { None };
         let claude = |id: PaneId| self.panes.get(&id).and_then(|p| p.conversation.clone());
-        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), ..session_file::capture(&self.tabs, cwd, claude, self.sidebar, self.panel) }
+        session_file::Saved { cell: Some([self.fonts.cell_w, self.fonts.cell_h]), limits: self.limits.clone(), ..session_file::capture(&self.tabs, cwd, claude, self.sidebar, self.panel) }
     }
 
     fn save_session(&self) {
@@ -3945,7 +3945,7 @@ impl ApplicationHandler<UserEvent> for App {
             prs: None,
             pushes: HashMap::new(),
             last_push: None,
-            limits: limits::Limits::default(),
+            limits: restored.as_ref().map(|(saved, ..)| saved.limits.clone()).unwrap_or_default(),
             pushed: HashSet::new(),
             remote_at: None,
             comments: HashMap::new(),

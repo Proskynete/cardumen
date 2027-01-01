@@ -4,7 +4,7 @@
 Reopen Cardumen where it was left: tabs, names, panes and folders.
 ## Requirements
 ### Requirement: Save the session
-The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions, each pane's working directory, the active tab, the focused pane of each tab, and whether the sidebar and the Resumen panel are visible. For a pane with an open Claude Code session it SHALL also save the path of its transcript and whether the last permission mode reported was `bypassPermissions`; both SHALL be dropped when that session ends. A conversation offered on launch and not resumed SHALL stay saved for that pane until another session starts there. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback, window geometry and the text of conversations SHALL NOT be saved.
+The system SHALL save the window structure to `~/Library/Application Support/cardumen/session.json`: the tabs in order, each tab's custom name, each tab's split tree with directions, each pane's working directory, the active tab, the focused pane of each tab, whether the sidebar and the Resumen panel are visible, and the last limits reported for each agent's plan. For a pane with an open Claude Code session it SHALL also save the path of its transcript and whether the last permission mode reported was `bypassPermissions`; both SHALL be dropped when that session ends. A conversation offered on launch and not resumed SHALL stay saved for that pane until another session starts there. It SHALL save within about one second after any of these change, and on quit (Cmd+Q or closing the window). It SHALL write the file atomically (a temporary file renamed over the old one). Shell processes, scrollback, window geometry and the text of conversations SHALL NOT be saved.
 
 #### Scenario: Save after a split
 - **WHEN** the user splits a pane with Cmd+D
@@ -50,6 +50,10 @@ When `session.json` is missing, unreadable, not valid JSON, of an unknown versio
 #### Scenario: Corrupt file
 - **WHEN** `session.json` contains invalid JSON
 - **THEN** Cardumen opens one tab in `$HOME`
+
+#### Scenario: Limits of an unknown agent
+- **WHEN** `session.json` holds limits this version cannot read
+- **THEN** the tabs are restored and only the limits are dropped
 
 #### Scenario: Focus index out of range
 - **WHEN** a saved tab has two panes and its focused index is 5
